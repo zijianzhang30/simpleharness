@@ -3,7 +3,7 @@
 import argparse
 from dataclasses import asdict
 import json
-from math import dist
+from math import dist, isfinite
 from pathlib import Path
 from statistics import median
 
@@ -15,18 +15,27 @@ def read(path):
 
 
 def score(cases, predictions, references, *, tolerance_cm=None):
+    if tolerance_cm is not None and (not isfinite(tolerance_cm) or tolerance_cm <= 0):
+        raise ValueError("tolerance_cm must be positive and finite")
     rows = []
     for case in cases:
         name = case["id"]
         reference = references[name]
         pixels = predictions.get(name)
-        if pixels is None or any(pixel is None for pixel in pixels):
+        if pixels is None:
+            rows.append({"id": name, "reason": "missing_correspondence", "xyz_error_cm": None})
+            continue
+        if not isinstance(pixels, (list, tuple)) or len(pixels) != 2:
+            rows.append({"id": name, "reason": "invalid_correspondence", "xyz_error_cm": None})
+            continue
+        if any(pixel is None for pixel in pixels):
             rows.append({"id": name, "reason": "missing_correspondence", "xyz_error_cm": None})
             continue
         first, second = (Camera.from_h2(frame["calibration"]) for frame in case["frames"])
         try:
+            pixels = (first.check_pixel(pixels[0]), second.check_pixel(pixels[1]))
             result = triangulate(first, pixels[0], second, pixels[1])
-        except ValueError:
+        except (TypeError, ValueError):
             rows.append({"id": name, "reason": "invalid_correspondence", "xyz_error_cm": None})
             continue
         error = None if result.xyz is None else 100 * dist(result.xyz, reference["xyz"])

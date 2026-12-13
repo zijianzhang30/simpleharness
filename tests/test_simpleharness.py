@@ -83,13 +83,14 @@ class SimpleHarnessTests(unittest.TestCase):
                          "behind_camera")
         frames = [{"calibration": json.loads(self.raw.artifact("wrist_metadata.json", step=f.step))}
                   for f in (a, b)]
-        cases = [{"id": key, "frames": frames} for key in ("good", "missing", "outside")]
+        cases = [{"id": key, "frames": frames} for key in ("good", "missing", "outside", "malformed")]
         refs = {c["id"]: {"xyz": (0, 0, 1), "pixels_rc": ((40, 50), (40, 30))} for c in cases}
-        result = score(cases, {"good": ((40, 50), (40, 30)), "outside": ((80, 50), (40, 30))},
+        result = score(cases, {"good": ((40, 50), (40, 30)), "outside": ((80, 50), (40, 30)), "malformed": []},
                        refs, tolerance_cm=2)
         self.assertEqual(result["summary"]["within_tolerance"], 1)
-        self.assertEqual(result["summary"]["needs_observation"], 2)
+        self.assertEqual(result["summary"]["needs_observation"], 3)
         self.assertEqual(result["cases"][2]["reason"], "invalid_correspondence")
+        self.assertEqual(result["cases"][3]["reason"], "invalid_correspondence")
 
     def test_calibration_snapshots_copy_inputs(self):
         k = np.array([[100, 0, 50], [0, 100, 40], [0, 0, 1]])
