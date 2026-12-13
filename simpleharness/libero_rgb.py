@@ -103,8 +103,12 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
     return RGBToolkit
 
 
-def prompt(task, *, steps, turns, seconds, position_tol=.012):
-    return f"""Task: {task}
+LOOP_HINT = ("When useful, write a short bounded feedback loop inside a Python Cell to check the actual "
+             "outcome of each move and adjust or stop before returning control.\n")
+
+
+def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False):
+    text = f"""Task: {task}
 Control the simulated Panda through persistent Python cells. You have wrist RGB and measured robot state.
 The initial image is high resolution. Subsequent frames use a 256x256 raster. You choose which to display.
 Use only the documented API, NumPy and local computations. No camera parameters, external perception,
@@ -126,3 +130,4 @@ look(id) or look([id1,id2], crop=(top,left,bottom,right), zoom=2, marks=[(row,co
 Crop, integer zoom 1..8 and red marks in original pixel coordinates are optional. Bottom and right excluded.
 Use finish when terminated, truncated, or unable to progress. Budget: {steps} control steps,
 {turns} Python calls, {seconds} seconds."""
+    return text + ("\n" + LOOP_HINT if encourage_loop else "")

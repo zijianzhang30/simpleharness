@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="gpt-6.2-sol")
     parser.add_argument("--memory-mode", choices=("M1", "M2", "M3"), default="M1")
+    parser.add_argument("--encourage-loop", action="store_true",
+                        help="append one optional feedback-loop suggestion to a fresh RGB task prompt")
     parser.add_argument("--planar", choices=("A", "B", "C"),
                         help="paired red-ring plate alignment on an M3 LIBERO-PRO host")
     parser.add_argument("--loop-effort", choices=("high", "low"),
@@ -32,6 +34,8 @@ def main():
                         help="replay to an archived M3 stall, then continue with view A, B or C")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
+    if args.encourage_loop and (args.planar or args.from_stall or args.boot_only):
+        parser.error("--encourage-loop requires a fresh interactive RGB episode")
     if args.loop_effort and args.planar != "C":
         parser.error("--loop-effort requires --planar C")
     if not 0 <= args.reset_steps_used < args.max_episode_steps:
@@ -70,7 +74,8 @@ def main():
     def build_prompt(arm, card, **kwargs):
         if set(card.images) != {"wrist"}:
             raise RuntimeError("expected one initial wrist image")
-        return prompt(card.task_language, steps=budget, turns=args.turns, seconds=args.seconds)
+        return prompt(card.task_language, steps=budget, turns=args.turns, seconds=args.seconds,
+                      encourage_loop=args.encourage_loop)
 
     # One fresh process and workspace per episode. Install hooks before tool registration.
     args.output.mkdir(parents=True, exist_ok=False)

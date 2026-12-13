@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 
 from simpleharness import bind_rgb
-from simpleharness.libero_rgb import disable_depth, install_recorder, prompt, toolkit_for
+from simpleharness.libero_rgb import LOOP_HINT, disable_depth, install_recorder, prompt, toolkit_for
 
 
 class Robot:
@@ -101,6 +101,14 @@ class RGBTests(unittest.TestCase):
         self.assertEqual((self.host.images, self.host.feedback), ("none", "pure"))
         self.assertFalse(hasattr(self.r.observe(), "calibration"))
         json.dumps(self.events, allow_nan=False)
+
+    def test_feedback_loop_hint_is_prompt_only_and_opt_in(self):
+        kwargs = dict(task="Open the drawer", steps=290, turns=40, seconds=900)
+        base = prompt(**kwargs)
+        self.assertTrue(base.endswith("40 Python calls, 900 seconds."))
+        self.assertNotIn(LOOP_HINT.strip(), base)
+        self.assertEqual(base, prompt(**kwargs, encourage_loop=False))
+        self.assertEqual(base + "\n" + LOOP_HINT, prompt(**kwargs, encourage_loop=True))
 
     def test_position_tolerance_is_used_by_servo_feedback_and_prompt(self):
         with TemporaryDirectory() as folder:

@@ -76,6 +76,21 @@ After a stall, further motion and gripper requests in that Cell raise an excepti
 
 For other backends, `StallDetector` accepts absolute errors sampled at consistent intervals for a fixed target. The host owns timekeeping, fresh measurements, trajectory tracking, interruption and confirmation of a stationary state. Fit the interval and thresholds to the hardware. Preserve the controller's fault and hold rules. The LIBERO adapter does not control hardware.
 
+### Testing a feedback-loop suggestion
+
+For a fresh interactive RGB task, `--encourage-loop` appends one sentence suggesting a short feedback loop in a Cell. It supplies no code or additional tools. Both arms can write loops. M3 still pauses further motion within a Cell after a stall.
+
+```sh
+for seed in 3 7 12 16 28 33; do
+    python -m tools.run_rgb "results/drawer-${seed}-A" --suite libero_goal_swap --task 3 --seed "$seed" \
+      --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3
+    python -m tools.run_rgb "results/drawer-${seed}-B" --suite libero_goal_swap --task 3 --seed "$seed" \
+      --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --encourage-loop
+done
+```
+
+Use a LIBERO-PRO host with ten settling steps and verify matching reset states. Score task completion separately from drawer travel. Check the generated code and transitions for repeated moves conditioned on measured feedback. Sequential commands alone do not establish that the model used a feedback loop.
+
 ### Comparing history at the same stall
 
 The upper-drawer diagnostic varies the information available when a fresh policy takes over an archived move. The A/B/C labels below apply only to this experiment. Each condition gets the same current wrist frame, measured robot state and motion feedback.
