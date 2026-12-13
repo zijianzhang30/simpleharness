@@ -1,0 +1,89 @@
+"""One wrist RGB episode on the H2 PyRUA-Lean / RPent LIBERO host."""
+
+import argparse
+import json
+from pathlib import Path
+
+from simpleharness.libero_rgb import disable_depth, install_recorder, prompt, toolkit_for
+
+
+def main():
+    from pyrualean import play
+    from pyrualean.hosts import rpent_libero as host
+    from pyrualean.hosts.common import stop_all
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    host.add_cell_args(parser)
+    parser.add_argument("output", type=lambda p: Path(p).resolve())
+    parser.add_argument("--rpent-root")
+    parser.add_argument("--cuda-device", type=int)
+    parser.add_argument("--max-episode-steps", type=int, default=520)
+    parser.add_argument("--turns", type=int, default=40)
+    parser.add_argument("--seconds", type=int, default=900)
+    parser.add_argument("--model", default="gpt-6.2-sol")
+    parser.add_argument("--boot-only", action="store_true")
+    args = parser.parse_args()
+    cell = host.cell_from_args(args)
+    host.resolve_rpent_root(args.rpent_root)
+    from robots.libero import robot_spec, tools
+
+    spawn = robot_spec.ProcessDaemon
+
+    def daemon(**kwargs):
+        if kwargs["name"] == "env_server":
+            cmd = kwargs["cmd"]
+            if Path(cmd[1]).name != "env_server.py":
+                raise RuntimeError("unexpected LIBERO server entry")
+            cmd[1:2] = [str(Path(__file__).resolve()), "--rgb-server"]
+        return spawn(**kwargs)
+
+    def build_prompt(arm, card, **kwargs):
+        if set(card.images) != {"wrist"}:
+            raise RuntimeError("expected one initial wrist image")
+        return prompt(card.task_language, steps=card.max_env_steps, turns=args.turns, seconds=args.seconds)
+
+    # Single-use process. Never replace the controller or share a previous workspace.
+    args.output.mkdir(parents=True, exist_ok=False)
+    robot_spec.ProcessDaemon = daemon
+    joints = install_recorder(tools)
+    play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl", joint_positions=joints)
+    play.build_prompt = build_prompt
+    if args.boot_only:
+        toolkit, daemons = host.boot(cell, args.output, env_only=True, rpent_root=args.rpent_root)
+        try:
+            card = host.dump_card(toolkit, cell, args.output)
+            build_prompt("cells", card)
+            print(json.dumps({"task": card.task_language, "images": list(card.images),
+                              "arm_joints": len(joints(0) or [])}))
+        finally:
+            stop_all(toolkit, daemons)
+        return
+
+    original_argv = play._codex_argv
+
+    def cells_only(*a, **kw):
+        argv = original_argv(*a, **kw)
+        return [*argv[:-1], "--disable", "apps", "--disable", "shell_tool", "--disable", "image_generation",
+                "--disable", "multi_agent_v2", "-c", 'web_search="disabled"', argv[-1]]
+
+    play._codex_argv = cells_only
+    result = play.play_episode(cell, args.output, arm="cells", model=args.model, reasoning_effort="high",
+                               max_turns=args.turns, budget_s=args.seconds, max_attempts=1,
+                               robot="libero", primitives="no-vla", rpent_root=args.rpent_root,
+                               boot_options={"env_only": True}, images="none", feedback="pure")
+    print(json.dumps({k: result.get(k) for k in ("status", "environment_success", "env_steps_total", "error")}))
+    if result.get("error"):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:2] == ["--rgb-server"]:
+        sys.argv.pop(1)
+        from robots.libero import env_server
+
+        disable_depth(env_server)
+        env_server.main()
+    else:
+        main()

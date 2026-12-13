@@ -1,8 +1,51 @@
 # SimpleHarness
 
-SimpleHarness adds calibrated RGB localization to an existing H2 Python Cell host. The host keeps its LIBERO-PRO controller and episode lifecycle. Each episode has its own observation history, target estimates and action log.
+SimpleHarness runs persistent Python cells on an existing H2 robot host. The interaction mode gives the model one wrist RGB stream and measured robot state. It records each action and its outcome automatically. A separate calibrated mode remains available for earlier experiments.
 
-## H2 integration
+## Interaction mode on LIBERO-PRO
+
+Install with `python -m pip install -e .` in the existing H2 / PyRUA-Lean environment. The simulator process also needs this package and RPent on its Python path. The launcher uses the host's LIBERO configuration, reset protocol and model access. Start with a fresh output directory for every run.
+
+```sh
+python -m tools.run_rgb results/init --suite libero_10_task --task 8 --seed 41 --boot-only
+python -m tools.run_rgb results/episode --suite libero_10_task --task 8 --seed 41 --model gpt-6.2-sol
+```
+
+The first command checks the simulator, initial wrist image and joint readout without a model call. The second runs one episode. The default horizon is 520 simulator steps including reset settling. Match the host reset settings before comparing layouts. The development pilot used 10 settling steps. A standard installation may use a different count.
+
+### Policy surface
+
+| Call | Result |
+| --- | --- |
+| `f = robo.observe("wrist")` | Frame with `f.id`, `f.rgb`, `f.time_s` and `f.state`, without displaying it |
+| `robo.state()` | Current recorded end-effector pose, arm joints when available, finger positions, opening and episode flags |
+| `robo.move(pose=[x,y,z])` or `robo.move(delta=[dx,dy,dz])` | Absolute target or offset from the measured pose, in world metres. Append pitch and yaw in radians for orientation control |
+| `robo.gripper(1)` or `robo.gripper(-1)` | Independent close or open command. Later moves hold the last issued command |
+| `memory.read()`, `memory.read(i)`, `memory.read(frame=id)` | Last transition, indexed transition or original frame |
+| `memory.search(frame=None, action=None, since=None, until=None)` | Transitions matching an endpoint, action and inclusive time interval in episode seconds |
+| `look([id1,id2], crop=(r0,c0,r1,c1), zoom=2, marks=[(row,col)])` | Display selected frames. Optional crop excludes the bottom and right edges. Marks use source coordinates. Integer zoom is 1 through 8 |
+
+```python
+# In a later Cell, revisit the most recent action without moving the robot.
+t = memory.read()
+if t.after is not None:
+    look([t.before, t.after])
+    print(t.actual_delta, t.actual_rotation, t.steps, t.status)
+    memory.model_state["last_checked_frame"] = t.after
+```
+
+A **transition** links immutable before/after observations to the request, resolved target, gripper command, measured translation, world rotation quaternion `xyzw`, change in opening and feedback. Frame and transition IDs are separate. Recorded steps are snapshot indices. Physical control steps come from the backend counter and are `None` when the host supplies no counter. Repeated reads at one recorded step reuse the RGB snapshot. Time uses a monotonic episode clock.
+
+H2 checks planar travel and handles the servo. The binding checks finite targets and episode flags, and computes `reached` from measured position and any commanded angles (12 mm and 0.05 rad tolerances). A step limit alone cannot establish a collision. A gripper receipt reports command execution and opening change. Grasp stability needs separate evidence. `terminated` follows the benchmark predicate independently of reaching a pose or releasing an object. Controller errors propagate after a best-effort record. Missing feedback disables further motion. No physical robot safety certification is implied.
+
+### Host integration
+
+* For an existing cells host, call `bind_rgb(self)` once after initialization with the reset gripper command (open by default). The binding reads only wrist RGB and proprioception. It inherits the host's persistent variables, Python restrictions, turn and episode budgets, and context management. A fresh toolkit and workspace isolate each episode. Use `memory.model_state` for model-written estimates and task progress.
+* To disable depth rendering and world-map generation at source, the launcher calls `libero_rgb.disable_depth` in the environment server and `install_recorder` before host boot. These hooks target the H2 RPent interfaces and run in separate, single-episode processes. The recorder rejects unexpected depth buffers. Only the simulator service starts.
+* `libero_rgb.toolkit_for` records frames, actions and memory access in `events.jsonl`. Join frame state steps to `wrist.png/NN.png`. The prompt uses one 1024-pixel wrist image. Cell observations are 256-pixel wrist images, shown on demand. Native execution data remains in `calls.jsonl` and `result.json`. The host's evaluation video is separate from policy input.
+* This mode targets the LIBERO Panda controller. Hardware-specific workspace limits, fault handling and validation remain the responsibility of a real robot adapter.
+
+## Calibrated H2 integration
 
 Install the package with `python -m pip install -e .`. In the experiment's H2 `ArmToolkit` subclass, call `bind_h2(self, allow_depth=False)` after the base Cell host initializes. Start the host in `cells` mode and describe the following Python calls in its prompt. The binding uses H2's on-demand image display and returns proprioception with `observe()`.
 

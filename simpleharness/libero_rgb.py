@@ -1,0 +1,99 @@
+"""Optional RGB-only integration for a dedicated H2 LIBERO episode process."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from .rgb import bind_rgb
+
+
+def disable_depth(env_server):
+    """Call in the simulator server before make_env()."""
+    build = env_server.build_env_cfg
+
+    def rgb_config(*args, **kwargs):
+        cfg = build(*args, **kwargs)
+        cfg.init_params.camera_depths = False
+        return cfg
+
+    env_server.build_env_cfg = rgb_config
+
+
+def install_recorder(libero_tools):
+    """Install before host.boot() in an isolated episode. Keep the native step ledger."""
+    joints = {}
+
+    def dump_state(primitives, env_state, log=None):
+        env = primitives.env
+        raw = env.raw_obs()
+        if any(key.endswith("_depth") and raw[key] is not None for key in raw):
+            raise RuntimeError("RGB-only server required, call disable_depth before constructing LIBERO")
+        fields = ("robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos", "robot0_joint_pos")
+        state = {key: list(map(float, raw[key])) for key in fields if raw.get(key) is not None}
+        for name, size in zip(fields[:3], (3, 4, 2)):
+            if len(state.get(name, ())) != size or not np.isfinite(state[name]).all():
+                raise ValueError(f"missing or invalid proprioception: {name}")
+        log = log or {}
+        with env_state.record_step(state=state, terminated=env.terminated, truncated=env.truncated,
+                                   command=log.get("command"), result=log.get("result"),
+                                   elapsed_s=log.get("elapsed_s"),
+                                   extras={"task_language": env.get_task_language()}) as step:
+            rgb = np.asarray(raw["robot0_eye_in_hand_image"])[::-1]
+            env_state.save("wrist.png", rgb, step=step)
+            if step == 0:
+                high = env.render_camera(camera_name="robot0_eye_in_hand", height=1024, width=1024, depth=False)
+                env_state.save("wrist_high.png", np.asarray(high)[::-1], step=step)
+            joints[step] = state.get("robot0_joint_pos")
+        return env_state.get(step)
+
+    libero_tools.dump_state = dump_state
+    return joints.get
+
+
+def toolkit_for(base, trace_path, *, joint_positions=None):
+    class RGBToolkit(base):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+
+            def record(event):
+                with Path(trace_path).open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(event | {"cell": self._cell_index}, allow_nan=False) + "\n")
+
+            bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
+                     joint_positions=joint_positions)
+
+        def get_tools_spec(self):
+            specs = super().get_tools_spec()
+            for spec in specs:
+                if spec["name"] == "python":
+                    spec["description"] = ("Persistent Python Cell with robo, memory, look and np. "
+                                           "Print or return feedback explicitly. Use look to select images.")
+            return specs
+
+    return RGBToolkit
+
+
+def prompt(task, *, steps, turns, seconds):
+    return f"""Task: {task}
+Control the simulated Panda through persistent Python cells. You have wrist RGB and measured robot state.
+The initial image is high resolution. Subsequent frames use a 256x256 raster. You choose which to display.
+Use only the documented API, NumPy and local computations. No camera parameters, external perception,
+object states, files or simulator internals. Variables and functions persist for this episode.
+robo.state() gives step, eef_pos (world xyz metres, +z up), eef_quat (xyzw), eef_pitch (0 down),
+eef_yaw, joint_pos if available, gripper_qpos, gripper_opening (metres), terminated and truncated.
+f = robo.observe("wrist") returns an object with f.id, f.time_s, f.rgb and f.state. It does not display the image.
+robo.move(pose=[x,y,z]) or robo.move(delta=[dx,dy,dz]) moves in world axes, holding the gripper command.
+Optionally append pitch and yaw in radians, absolute for pose and increments for delta.
+Use small safe motions within workspace, at most 0.30 m planar travel per command. Check feedback.
+H2 servo tolerances are 0.012 m and 0.05 rad. robo.gripper(+1) closes, robo.gripper(-1) opens.
+Both actions automatically save before and after frames and return a transition with their IDs, status,
+steps, actual_delta (world xyz), actual_rotation (xyzw), opening_delta, reached, error_m, terminated and
+truncated. A gripper command alone does not establish grasp success.
+memory.read(i=-1) returns a transition. memory.read(frame=id) returns a saved observation.
+memory.search(frame=None, action=None, since=None, until=None) filters transitions by endpoint ID,
+action ('move' or 'gripper') and episode seconds. Use memory.model_state as your own writable dict.
+look(id) or look([id1,id2], crop=(top,left,bottom,right), zoom=2, marks=[(row,col)]) displays saved RGB.
+Crop, integer zoom 1..8 and red marks in original pixel coordinates are optional. Bottom and right excluded.
+Use finish when terminated, truncated, or unable to progress. Budget: {steps} control steps,
+{turns} Python calls, {seconds} seconds."""

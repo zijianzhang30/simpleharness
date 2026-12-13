@@ -1,0 +1,274 @@
+"""Episode-local interaction history for the wrist RGB H2 Cell mode."""
+
+from dataclasses import asdict, dataclass, field, replace
+from math import atan2, cos, dist, isfinite, sin
+from operator import index
+from time import monotonic
+from types import SimpleNamespace
+
+import numpy as np
+
+
+@dataclass(frozen=True, slots=True)
+class RobotState:
+    step: int
+    eef_pos: tuple
+    eef_quat: tuple
+    eef_pitch: float
+    eef_yaw: float
+    joint_pos: tuple | None
+    gripper_qpos: tuple
+    gripper_opening: float
+    terminated: bool
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    id: int
+    camera: str
+    time_s: float
+    state: RobotState
+    rgb: np.ndarray = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    id: int
+    time_s: float
+    before: int
+    after: int | None
+    action: str
+    relative: bool
+    request: tuple
+    target: tuple
+    gripper_command: int
+    actual_delta: tuple | None
+    actual_rotation: tuple | None
+    opening_delta: float | None
+    steps: int | None
+    status: str
+    reached: bool | None
+    error_m: float | None
+    terminated: bool | None
+    truncated: bool | None
+    error: str | None
+
+
+def _vector(values, lengths):
+    if isinstance(values, (str, bytes)):
+        raise ValueError("expected a numeric vector")
+    v = tuple(float(x) for x in values)
+    if len(v) not in lengths or not all(map(isfinite, v)):
+        raise ValueError(f"expected finite vector of length in {lengths}")
+    return v
+
+
+def _rotation(before, after):
+    # World-frame relative quaternion, xyzw, q_after * conjugate(q_before).
+    a, b = np.asarray(before), np.asarray(after)
+    vector = a[3] * b[:3] - b[3] * a[:3] + np.cross(a[:3], b[:3])
+    q = np.append(vector, a @ b)
+    q /= np.linalg.norm(q)
+    return tuple(map(float, -q if q[3] < 0 else q))
+
+
+def _view(rgb, crop, zoom, marks):
+    height, width = rgb.shape[:2]
+    r, c, end_r, end_c = (0, 0, height, width) if crop is None else map(index, crop)
+    if not (0 <= r < end_r <= height and 0 <= c < end_c <= width):
+        raise ValueError("crop must be inside the frame, with exclusive bottom/right")
+    zoom = index(zoom)
+    if not 1 <= zoom <= 8 or (end_r - r) * (end_c - c) * zoom**2 > 4194304:
+        raise ValueError("zoom must be 1..8 and output at most 4 megapixels")
+    image = rgb[r:end_r, c:end_c].copy()
+    for row, col in marks:
+        y, x = index(row) - r, index(col) - c
+        if not (0 <= y < len(image) and 0 <= x < image.shape[1]):
+            raise ValueError("mark outside crop")
+        image[y, max(0, x - 3):x + 4] = (255, 0, 0)
+        image[max(0, y - 3):y + 4, x] = (255, 0, 0)
+    return image if zoom == 1 else image.repeat(zoom, axis=0).repeat(zoom, axis=1)
+
+
+def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1):
+    """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
+    if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
+        raise ValueError("expected a fresh cells host")
+    if initial_gripper not in (-1, 1):
+        raise ValueError("initial_gripper must match the host's reset command")
+    robot = toolkit.robo
+    if control_steps is None:
+        control_steps = getattr(getattr(robot, "_backend", None), "env_steps", None)
+    start = monotonic()
+    frames, by_step, transitions = {}, {}, []
+    held = int(initial_gripper)
+    fault = False
+
+    def note(event, **details):
+        if record is not None:
+            record({"event": event, **details})
+
+    def state():
+        s = robot.state()
+        step = int(s.step)
+        joints = joint_positions(step) if joint_positions else getattr(s, "joint_pos", None)
+        q = _vector(s.eef_quat, (4,))
+        if step < 0 or abs(np.linalg.norm(q) - 1) > 0.01:
+            raise ValueError("missing recorded step or invalid orientation")
+        pitch, yaw, gap = _vector((s.eef_pitch, s.eef_yaw, s.gripper_opening), (3,))
+        return RobotState(step, _vector(s.eef_pos, (3,)), q, pitch, yaw,
+                          None if joints is None else _vector(joints, range(1, 33)),
+                          _vector(s.gripper_qpos, (2,)), gap, bool(s.terminated), bool(s.truncated))
+
+    def capture(s):
+        if s.step in by_step:
+            frame = by_step[s.step]
+            if frame.state != s:
+                raise RuntimeError("backend reused a recorded step with a different state")
+            return frame
+        image = np.asarray(robot.image("wrist", resolution="low", step=s.step))
+        if image.ndim != 3 or image.shape[2] != 3 or not image.size or image.dtype != np.uint8:
+            raise ValueError("expected uint8 wrist RGB")
+        # Immutable buffer. Changing a view's write flag cannot alter the archive.
+        rgb = np.frombuffer(image.tobytes(), dtype=np.uint8).reshape(image.shape)
+        f = Observation(len(frames), "wrist", monotonic() - start, s, rgb)
+        frames[f.id] = by_step[s.step] = f
+        note("frame", id=f.id, time_s=f.time_s, camera=f.camera, state=asdict(s))
+        return f
+
+    def snapshot(frame):
+        # Isolate mutable ndarray metadata (shape, strides) as well as its bytes.
+        return replace(frame, rgb=frame.rgb.view())
+
+    def observe(camera="wrist"):
+        if camera != "wrist":
+            raise ValueError("only wrist RGB is available")
+        frame = capture(state())
+        note("observe", frame=frame.id)
+        return snapshot(frame)
+
+    def look(ids, *, crop=None, zoom=1, marks=()):
+        ids = [ids] if isinstance(ids, (int, np.integer)) else list(ids)
+        ids = [index(i) for i in ids]
+        if not 1 <= len(ids) <= 8:
+            raise ValueError("select 1..8 frame IDs")
+        marks = tuple(marks)
+        views = [_view(frames[i].rgb, crop, zoom, marks) for i in ids]
+        for view in views:
+            toolkit._display(view)
+        note("look", frames=ids, latest=len(frames) - 1)
+
+    def read(i=-1, *, frame=None):
+        if frame is not None:
+            if i != -1:
+                raise ValueError("select a transition or a frame")
+            item = snapshot(frames[index(frame)])
+            note("read", frame=item.id, latest=len(frames) - 1)
+        else:
+            item = transitions[index(i)]
+            note("read", transition=item.id)
+        return item
+
+    def search(*, frame=None, action=None, since=None, until=None):
+        result = tuple(t for t in transitions
+                       if (frame is None or frame in (t.before, t.after))
+                       and (action is None or t.action == action)
+                       and (since is None or since <= t.time_s) and (until is None or t.time_s <= until))
+        note("search", count=len(result))
+        return result
+
+    def execute(action, request, relative=False):
+        nonlocal held, fault
+        if fault:
+            raise RuntimeError("feedback unavailable or gripper uncertain, motion disabled")
+        before = capture(state())
+        s = before.state
+        if s.terminated or s.truncated:
+            raise RuntimeError("episode already ended")
+        target = request
+        if relative:
+            origin = (*s.eef_pos, s.eef_pitch, s.eef_yaw)
+            target = _vector((x + y for x, y in zip(origin, request)), (3, 5))
+        command = held if action == "move" else request[0]
+        count = control_steps() if control_steps else None
+        started = monotonic() - start
+        error = backend_status = None
+        try:
+            if action == "move":
+                pitch, yaw = target[3:] if len(target) == 5 else (None, None)
+                result = robot.move_pose(xyz=list(target[:3]), target_pitch=pitch, target_yaw=yaw, gripper=held)
+            else:
+                result = robot.set_gripper(gripper=command)
+            backend_status = getattr(result, "status", None)
+            if backend_status == "timeout" or (backend_status == "blocked" and action == "gripper"):
+                fault = True
+        except BaseException as exc:
+            # H2's EpisodeFinished is a BaseException. Preserve its stop semantics.
+            error = type(exc).__name__
+            if action == "gripper" or not isinstance(exc, ValueError):
+                fault = True
+            raise
+        finally:
+            end = after = steps = None
+            try:
+                end = state()
+                if count is not None:
+                    steps = int(control_steps() - count)
+                    if steps < 0 or (steps > 0 and end.step <= s.step):
+                        end = None
+                        raise RuntimeError("stale state after physical motion")
+                after = capture(end).id
+            except Exception as exc:
+                fault = True
+                error = error or type(exc).__name__
+            delta = rotation = opening = reached = residual = None
+            if end is not None:
+                delta = tuple(b - a for a, b in zip(s.eef_pos, end.eef_pos))
+                rotation = _rotation(s.eef_quat, end.eef_quat)
+                opening = end.gripper_opening - s.gripper_opening
+                if action == "move":
+                    residual = dist(end.eef_pos, target[:3])
+                    angles = zip(target[3:], (end.eef_pitch, end.eef_yaw))
+                    reached = residual <= 0.012 and all(abs(atan2(sin(a-b), cos(a-b))) <= 0.05
+                                                       for a, b in angles)
+            if error:
+                status = "timeout" if error == "TimeoutError" else "error"
+            elif backend_status in ("blocked", "timeout"):
+                status = backend_status
+            elif end.truncated:
+                status = "truncated"
+            elif action == "gripper":
+                status = "no_steps" if steps == 0 else "commanded"
+                if steps != 0:
+                    held = command
+            elif reached:
+                status = "reached"
+            elif steps is not None and steps >= 150:
+                status = "step_limit"
+            else:
+                status = "not_reached"
+            t = Transition(len(transitions), started, before.id, after, action, relative, request, target, command,
+                           delta, rotation, opening, steps, status, reached, residual,
+                           end and end.terminated, end and end.truncated, error)
+            transitions.append(t)
+            note("transition", **asdict(t))
+        if fault:
+            raise RuntimeError("unconfirmed action, motion disabled. Inspect memory.read()")
+        return t
+
+    def move(pose=None, *, delta=None):
+        if (pose is None) == (delta is None):
+            raise ValueError("provide exactly one of pose or delta")
+        return execute("move", _vector(pose if delta is None else delta, (3, 5)), delta is not None)
+
+    def gripper(command):
+        if not np.isscalar(command) or isinstance(command, (bool, np.bool_)) or command not in (-1, 1):
+            raise ValueError("use -1 (open) or +1 (close)")
+        return execute("gripper", (int(command),))
+
+    memory = SimpleNamespace(read=read, search=search, model_state={})
+    toolkit._globals.update(robo=SimpleNamespace(observe=observe, state=state, move=move, gripper=gripper),
+                            look=look, memory=memory)
+    toolkit.images, toolkit.feedback = "none", "pure"
+    return memory
