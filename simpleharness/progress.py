@@ -1,5 +1,6 @@
 """Progress checks for a fixed target and the H2 LIBERO integration."""
 
+from collections import deque
 from functools import wraps
 from math import atan2, cos, dist, isfinite, sin, sqrt
 
@@ -60,14 +61,76 @@ class StallDetector:
         return "stalled" if self.slow >= self.patience else "moving"
 
 
+class WindowProgress:
+    """Only new best errors count as progress. Repeated oscillation cannot reset patience."""
+
+    def __init__(self, tolerances):
+        self.tolerances = tolerances
+        self.best = None
+        self.slow = 0
+        self.history = deque(maxlen=5)
+
+    def sample(self, errors):
+        if len(errors) != 3 or not all(isfinite(x) and x >= 0 for x in errors):
+            raise ValueError("invalid measured errors")
+        if all(x <= tol for x, tol in zip(errors, self.tolerances)):
+            return "reached"
+        self.history.append(errors)
+        if self.best is None:
+            self.best = list(errors)
+            return "moving"
+        improved = False
+        for i, (x, tol, floor, cap) in enumerate(zip(errors, self.tolerances,
+                                                     (.00005, .0005, .0005), (.001, .005, .005))):
+            previous = self.best[i]
+            gain = min(cap, max(floor, .025 * (previous - tol)))
+            if previous > tol and (x <= tol or previous - x >= gain):
+                improved = True
+            self.best[i] = min(previous, x)
+        self.slow = 0 if improved else self.slow + 1
+        if self.slow < 4:
+            return "moving"
+        # Allow up to the original 40 steps when there is still net progress
+        # over 20 steps, even if no individual window passed the rate test.
+        drifting = any(old > tol and old - x >= floor for old, x, tol, floor in
+                       zip(self.history[0], errors, self.tolerances, (.0015, .01, .01)))
+        return "moving" if drifting and self.slow < 8 else "stalled"
+
+
+def estimate_holding(command, gaps):
+    """Panda-only finger gap heuristic. A stable obstruction can also be a fixture."""
+    if len(gaps) < 3 or not all(isfinite(g) and 0 <= g <= .085 for g in gaps):
+        return None
+    if max(gaps) - min(gaps) > .001:
+        return None
+    if command == -1:
+        return False if min(gaps) >= .07 else None
+    if max(gaps) <= .003:
+        return False
+    if min(gaps) >= .004 and max(gaps) <= .07:
+        return True
+    return None
+
+
 class ProgressMonitor:
     """One per single-episode H2 process. Never issue an action outside the native servo."""
 
-    def __init__(self, primitives):
+    def __init__(self, primitives, *, adaptive=False):
         original = primitives.move_pose
         if getattr(original, "_progress_checked", False):
             raise ValueError("progress monitor already installed")
         self.samples = None
+        self.adaptive = adaptive
+        self.gaps = deque(maxlen=3)
+        if adaptive:
+            step = primitives._step_env
+
+            @wraps(step)
+            def observe_gap(driver, action):
+                step(driver, action)
+                self.gaps.append(float(driver._last_obs_gripper))
+
+            primitives._step_env = observe_gap
 
         @wraps(original)
         def monitored(driver, xyz, *, max_steps=150, **kwargs):
@@ -76,8 +139,9 @@ class ProgressMonitor:
                 raise RuntimeError("M3 requires H2's per-step recording")
             tolerances = (kwargs.get("tol", .012),) + (kwargs.get("ori_tol", .05),) * 2
             args = xyz, kwargs.get("target_pitch"), kwargs.get("target_yaw")
-            detector = StallDetector(tolerances=tolerances, gain_caps=GAIN_CAPS,
-                                     fraction=FRACTION, patience=PATIENCE)
+            detector = (WindowProgress(tolerances) if adaptive else
+                        StallDetector(tolerances=tolerances, gain_caps=GAIN_CAPS,
+                                      fraction=FRACTION, patience=PATIENCE))
             initial = _errors(driver.env.raw_obs(), *args)
             detector.sample(initial)
             samples = [(0, *initial)]
@@ -86,7 +150,7 @@ class ProgressMonitor:
             if limit < 1:
                 raise ValueError("max_steps must be positive")
             while used < limit:
-                window = min(WINDOW, limit - used)
+                window = min(5 if adaptive else WINDOW, limit - used)
                 before = driver.recorded_frame_count()
                 result = original(driver, xyz, max_steps=window, **kwargs)
                 # Native steps_used may count a final iteration without an action.

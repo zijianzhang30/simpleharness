@@ -8,6 +8,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from .progress import estimate_holding
+
 
 @dataclass(frozen=True, slots=True)
 class RobotState:
@@ -55,6 +57,22 @@ class Transition:
     error: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class MotionTransition(Transition):
+    tolerance_m: float | None
+    speed: float | None
+    preflight: str | None
+    blocked: bool
+    holding: bool | None
+    control_steps_left: int | None
+
+
+def _grip(command):
+    if not np.isscalar(command) or isinstance(command, (bool, np.bool_)) or command not in (-1, 1):
+        raise ValueError("use -1 (open) or +1 (close)")
+    return int(command)
+
+
 def _vector(values, lengths):
     if isinstance(values, (str, bytes)):
         raise ValueError("expected a numeric vector")
@@ -92,7 +110,7 @@ def _view(rgb, crop, zoom, marks):
 
 
 def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
-             on_transition=None, progress=None, position_tol=None):
+             on_transition=None, progress=None, position_tol=None, preflight=None, control_budget=None):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
@@ -105,6 +123,9 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
     robot = toolkit.robo
     if control_steps is None:
         control_steps = getattr(getattr(robot, "_backend", None), "env_steps", None)
+    adaptive = preflight is not None
+    if adaptive and not (callable(preflight) and callable(control_steps) and getattr(progress, "adaptive", False)):
+        raise ValueError("adaptive motion requires a reach check, step counter and adaptive monitor")
     start = monotonic()
     frames, by_step, transitions = {}, {}, []
     held = int(initial_gripper)
@@ -184,7 +205,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         note("search", count=len(result))
         return result
 
-    def execute(action, request, relative=False):
+    def execute(action, request, relative=False, speed=1., grip=None):
         nonlocal held, fault, paused_cell
         if paused_cell is not None and paused_cell == toolkit._cell_index:
             raise RuntimeError("motion paused after stall, review feedback before the next Cell")
@@ -198,24 +219,39 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         if relative:
             origin = (*s.eef_pos, s.eef_pitch, s.eef_yaw)
             target = _vector((x + y for x, y in zip(origin, request)), (3, 5))
-        command = held if action == "move" else request[0]
+        command = (held if grip is None else grip) if action == "move" else request[0]
         count = control_steps() if control_steps else None
         started = monotonic() - start
         error = backend_status = None
-        try:
+        check = None
+        tol = tolerance
+        options = servo_options
+        if adaptive:
+            progress.gaps.clear()
             if action == "move":
+                if relative:
+                    tol = min(tolerance, max(.002, .2 * dist(s.eef_pos, target[:3])))
+                options = dict(tol=tol, step_clip=.02*speed, pitch_step=.08*speed, yaw_step=.08*speed)
+                check = preflight(s, target, tol)
+                if check not in ("verified", "unreachable", "ik_unverified"):
+                    raise RuntimeError("invalid reachability check")
+        try:
+            if check in ("unreachable", "ik_unverified"):
+                backend_status = check
+            elif action == "move":
                 pitch, yaw = target[3:] if len(target) == 5 else (None, None)
                 result = robot.move_pose(xyz=list(target[:3]), target_pitch=pitch, target_yaw=yaw,
-                                         gripper=held, **servo_options)
+                                         gripper=command, **options)
+                backend_status = getattr(result, "status", None)
+                if progress is not None:
+                    info = progress.consume()
+                    backend_status = backend_status or info["status"]
+                    if backend_status == "stalled":
+                        paused_cell = toolkit._cell_index
+                    note("progress", transition=len(transitions), **info)
             else:
                 result = robot.set_gripper(gripper=command)
-            backend_status = getattr(result, "status", None)
-            if action == "move" and progress is not None:
-                info = progress.consume()
-                backend_status = backend_status or info["status"]
-                if backend_status == "stalled":
-                    paused_cell = toolkit._cell_index
-                note("progress", transition=len(transitions), **info)
+                backend_status = getattr(result, "status", None)
             if backend_status == "timeout" or (backend_status == "blocked" and action == "gripper"):
                 fault = True
         except BaseException as exc:
@@ -245,10 +281,12 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 if action == "move":
                     residual = dist(end.eef_pos, target[:3])
                     angles = zip(target[3:], (end.eef_pitch, end.eef_yaw))
-                    reached = residual <= tolerance and all(abs(atan2(sin(a-b), cos(a-b))) <= 0.05
+                    reached = residual <= tol and all(abs(atan2(sin(a-b), cos(a-b))) <= 0.05
                                                        for a, b in angles)
             if error:
                 status = "timeout" if error == "TimeoutError" else "error"
+            elif backend_status in ("unreachable", "ik_unverified"):
+                status, reached = backend_status, False
             elif backend_status in ("blocked", "timeout", "stalled"):
                 status = backend_status
             elif end.truncated:
@@ -263,9 +301,21 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 status = "step_limit"
             else:
                 status = "not_reached"
-            t = Transition(len(transitions), started, before.id, after, action, relative, request, target, command,
-                           delta, rotation, opening, steps, status, reached, residual,
-                           end and end.terminated, end and end.truncated, error)
+            fields = (len(transitions), started, before.id, after, action, relative, request, target, command,
+                      delta, rotation, opening, steps, status, reached, residual,
+                      end and end.terminated, end and end.truncated, error)
+            if adaptive:
+                if grip is not None and steps and not error:
+                    held = command
+                holding = None
+                if not error and steps and backend_status not in ("blocked", "timeout"):
+                    holding = estimate_holding(command, progress.gaps)
+                left = None if control_budget is None or steps is None else max(0, control_budget-count-steps)
+                t = MotionTransition(*fields, tol if action == "move" else None,
+                                     speed if action == "move" else None, check,
+                                     status in ("blocked", "stalled"), holding, left)
+            else:
+                t = Transition(*fields)
             transitions.append(t)
             note("transition", **asdict(t))
             if on_transition is not None:
@@ -279,13 +329,21 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
             raise ValueError("provide exactly one of pose or delta")
         return execute("move", _vector(pose if delta is None else delta, (3, 5)), delta is not None)
 
+    def adaptive_move(pose=None, *, delta=None, speed=1., grip=None):
+        if (pose is None) == (delta is None):
+            raise ValueError("provide exactly one of pose or delta")
+        if (not isinstance(speed, (int, float, np.integer, np.floating)) or isinstance(speed, bool)
+                or not .1 <= speed <= 1.):
+            raise ValueError("speed must be a ratio in [0.1, 1]")
+        return execute("move", _vector(pose if delta is None else delta, (3, 5)), delta is not None,
+                       float(speed), None if grip is None else _grip(grip))
+
     def gripper(command):
-        if not np.isscalar(command) or isinstance(command, (bool, np.bool_)) or command not in (-1, 1):
-            raise ValueError("use -1 (open) or +1 (close)")
-        return execute("gripper", (int(command),))
+        return execute("gripper", (_grip(command),))
 
     memory = SimpleNamespace(read=read, search=search, model_state={})
-    toolkit._globals.update(robo=SimpleNamespace(observe=observe, state=state, move=move, gripper=gripper),
+    toolkit._globals.update(robo=SimpleNamespace(observe=observe, state=state,
+                                                 move=adaptive_move if adaptive else move, gripper=gripper),
                             look=look, memory=memory)
     toolkit.images, toolkit.feedback = "none", "pure"
     return memory

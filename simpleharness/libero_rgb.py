@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .progress import ProgressMonitor
+from .panda import PandaReach
 from .rgb import bind_rgb
 from .retrieval import Retrieval
 
@@ -54,12 +55,14 @@ def install_recorder(libero_tools):
 
 
 def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
-                libero_tools=None, position_tol=None):
+                libero_tools=None, position_tol=None, adaptive_motion=False):
     progress = None
+    if adaptive_motion and (memory_mode != "M3" or joint_positions is None):
+        raise ValueError("adaptive motion requires M3 and joint readings")
     if memory_mode == "M3":
         if libero_tools is None:
             raise ValueError("M3 requires the LIBERO tools module before host boot")
-        progress = ProgressMonitor(libero_tools.LiberoPrimitives)
+        progress = ProgressMonitor(libero_tools.LiberoPrimitives, adaptive=adaptive_motion)
 
     class RGBToolkit(base):
         def __init__(self, *args, initial_gripper=-1, **kwargs):
@@ -73,6 +76,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
             self._record_rgb = record
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
                      joint_positions=joint_positions, on_transition=self._retrieval.observe,
+                     preflight=PandaReach() if adaptive_motion else None, control_budget=control_budget,
                      initial_gripper=initial_gripper, progress=progress, position_tol=position_tol)
 
         def _feedback(self, before, extra):
@@ -107,7 +111,10 @@ LOOP_HINT = ("When useful, write a short bounded feedback loop inside a Python C
              "outcome of each move and adjust or stop before returning control.\n")
 
 
-def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False):
+def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False, adaptive_motion=False):
+    precision = (f"Absolute position tolerance is {position_tol:g} m. For delta use 20% of travel, bounded to 0.002..{position_tol:g} m. "
+                 "Angle tolerance is 0.05 rad." if adaptive_motion else
+                 f"H2 servo tolerances are {position_tol:g} m and 0.05 rad.")
     text = f"""Task: {task}
 Control the simulated Panda through persistent Python cells. You have wrist RGB and measured robot state.
 The initial image is high resolution. Subsequent frames use a 256x256 raster. You choose which to display.
@@ -119,7 +126,7 @@ f = robo.observe("wrist") returns an object with f.id, f.time_s, f.rgb and f.sta
 robo.move(pose=[x,y,z]) or robo.move(delta=[dx,dy,dz]) moves in world axes, holding the gripper command.
 Optionally append pitch and yaw in radians, absolute for pose and increments for delta.
 Use small safe motions within workspace, at most 0.30 m planar travel per command. Check feedback.
-H2 servo tolerances are {position_tol:g} m and 0.05 rad. robo.gripper(+1) closes, robo.gripper(-1) opens.
+{precision} robo.gripper(+1) closes, robo.gripper(-1) opens.
 Both actions automatically save before and after frames and return a transition with their IDs, status,
 steps, actual_delta (world xyz), actual_rotation (xyzw), opening_delta, reached, error_m, terminated and
 truncated. A gripper command alone does not establish grasp success.
@@ -130,4 +137,12 @@ look(id) or look([id1,id2], crop=(top,left,bottom,right), zoom=2, marks=[(row,co
 Crop, integer zoom 1..8 and red marks in original pixel coordinates are optional. Bottom and right excluded.
 Use finish when terminated, truncated, or unable to progress. Budget: {steps} control steps,
 {turns} Python calls, {seconds} seconds."""
+    if adaptive_motion:
+        text += """
+Optional move keywords: speed=0.1..1 scales command limits (default 1), grip=+1/-1 starts closing/opening
+with motion and persists. Zero steps leave the previous command unchanged. Use gripper for stationary changes.
+Motion feedback includes tolerance_m, control_steps_left, blocked (low progress, contact unknown), and
+holding (finger gap suggests an obstruction, False for likely empty, None if uncertain). Verify with RGB.
+Preflight status unreachable or ik_unverified means zero motion. IK does not check clearance.
+After stalled, review feedback and use another Cell for motion."""
     return text + ("\n" + LOOP_HINT if encourage_loop else "")

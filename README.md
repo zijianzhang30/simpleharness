@@ -76,6 +76,30 @@ After a stall, further motion and gripper requests in that Cell raise an excepti
 
 For other backends, `StallDetector` accepts absolute errors sampled at consistent intervals for a fixed target. The host owns timekeeping, fresh measurements, trajectory tracking, interruption and confirmation of a stationary state. Fit the interval and thresholds to the hardware. Preserve the controller's fault and hold rules. The LIBERO adapter does not control hardware.
 
+### Optional adaptive motion for M3
+
+Enable `--adaptive-motion` for fresh RGB episodes on the LIBERO Panda. The standard M3 profile and the planar and archived-stall experiments keep their original behavior.
+
+```sh
+python -m tools.run_rgb results/upper-adaptive --suite libero_goal_swap --task 3 --seed 7 \
+  --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --adaptive-motion
+```
+
+The four robot calls remain `observe`, `state`, `move` and `gripper`. The optional profile extends the move arguments and action receipts. A Cell can inspect feedback directly.
+
+```python
+t = robo.move(delta=[0.015, 0, 0], speed=0.5)
+print(t.status, t.error_m, t.tolerance_m, t.blocked, t.holding, t.control_steps_left)
+```
+
+* Relative moves use a position tolerance of 20% of the requested translation, clipped to 2–12 mm. Absolute poses retain the 12 mm default. The angle tolerance remains 0.05 rad. A configured tighter host tolerance takes precedence.
+* `speed` scales the native translation and rotation command limits by a factor from 0.1 to 1.0. Actual speed depends on the servo and load. `grip=1` starts closing and `grip=-1` starts opening on the first physical step. Omitting it keeps the last applied command. A zero-step move leaves the gripper unchanged. Use `gripper` for a stationary change.
+* Before moving, a bounded numerical IK check uses the Panda joint limits, measured joints, grip site and hand orientation. It infers the fixed mounting transform from the first reading. An out-of-range endpoint (`unreachable`) or missing IK witness (`ik_unverified`) returns a zero-step transition. A verified endpoint provides no guarantee of path clearance, including for an object in the gripper.
+* Every five steps the monitor compares pose errors with the best measured errors. Four low-progress windows permit a stall return. Net progress of at least 1.5 mm or 0.01 rad over the last 20 steps allows up to eight low-progress windows. The 150-step move cap, H2 planar limit, terminal stops and M3 pause after a stall remain in effect. `blocked` reports a stall or backend block. It does not identify a collision.
+* `holding` estimates whether something is between the fingers from the last three gap readings of the current action. A stable gap of 4–70 mm under closing suggests an obstruction. A gap up to 3 mm under closing or at least 70 mm under opening suggests empty fingers. Other cases, a gap spread over 1 mm, or insufficient readings yield `None`. Check wrist images to confirm the intended object and the outcome of a lift.
+
+The profile uses only proprioception and robot geometry. It does not consume object poses, contact labels, depth, or camera parameters. It is simulation-specific. Hardware adapters need their own kinematics, time-based progress thresholds, gripper calibration, controller limits and independent stop handling.
+
 ### Testing a feedback-loop suggestion
 
 For a fresh interactive RGB task, `--encourage-loop` appends one sentence suggesting a short feedback loop in a Cell. It supplies no code or additional tools. Both arms can write loops. M3 still pauses further motion within a Cell after a stall.
