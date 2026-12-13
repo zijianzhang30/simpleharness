@@ -24,11 +24,27 @@ python -m tools.run_rgb results/upper-m2 --suite libero_goal_swap --task 3 --see
 
 Set `--reset-steps-used` to the actual settling cost in the host. It affects budget reporting and suppression of end-of-episode feedback only. The simulator controls reset behavior. Confirm that the task instruction requests opening the top layer and putting the bowl inside.
 
-* **M1** (default) records eligible events for analysis without sending extra information. Model-initiated history access stays available in both modes.
+* **M1** (default) records eligible events for analysis without sending extra information. Model-initiated history access stays available in all modes.
 * **M2** adds one `interaction_memory` packet for the latest qualifying event at the end of a Cell. It includes the action IDs, requested and measured changes, and frame IDs mapped to zero-based image positions. Whole RGB arrays already displayed in that Cell are reused. Displayed crops and annotations do not replace the original frames. No automatic motion or new camera capture occurs.
 * Qualifying events include a missed target, step limit, controller block or timeout. Two consecutive translations of at least 3 mm that each leave at least 80% of the requested distance unresolved select both transitions. Explicit gripper errors, zero-step commands and opening changes over 2 mm opposite to the command also qualify. These thresholds are pilot settings. A stationary gripper can indicate contact.
 * Terminal state, missing post-frame or exhausted control budget suppresses automatic retrieval. A Cell can issue several actions before receiving feedback. Inspect `latest_transition` and the selected transition IDs to distinguish history from the most recent state. This mechanism cannot interrupt an ongoing servo call.
 * Compare `retrieval` events in `events.jsonl` using `provided`, `added` and `image_indices`. Check actual tool output for delivery, the native success predicate for completion, and the step ledger for motion cost. Delivery alone does not establish causal use.
+
+### Optional M3 motion monitoring
+
+M3 combines M2 retrieval with early return from the LIBERO pose servo. Compare M2 and M3 to study execution cost. Keep M1 and M2 for experiments that vary only memory delivery.
+
+```sh
+python -m tools.run_rgb results/upper-m3 --suite libero_goal_swap --task 3 --seed 20 --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3
+```
+
+The model issues one `robo.move()`. Inside that call the H2 adapter runs the native servo in windows of up to 10 control steps, preserving the requested gripper command and the original 150-step cap. The adapter requires H2 per-step recording. Only the two endpoints enter memory. The trace stores `progress.checks` rows as `[steps, position_error_m, pitch_error_rad, yaw_error_rad]`. Unrequested angular errors are zero.
+
+Each window counts as progress if any requested error outside tolerance drops by at least 5% of its excess over tolerance. The required drop is capped at 2 mm for position and 0.01 rad for each angle. After four consecutive slow windows outside tolerance, the move returns `stalled`. These simulation settings allow slow final approaches. A stall indicates insufficient progress and cannot identify contact or collision.
+
+After a stall, further motion and gripper requests in that Cell raise an exception. Reads remain available. The Cell feedback includes the measured change, paired wrist images and remaining step budget when available. The model can issue a new command next Cell. No recovery path is scripted.
+
+For other backends, `StallDetector` accepts absolute errors sampled at consistent intervals for a fixed target. The host owns timekeeping, fresh measurements, trajectory tracking, interruption and confirmation of a stationary state. Fit the interval and thresholds to the hardware. Preserve the controller's fault and hold rules. The LIBERO adapter does not control hardware.
 
 ### Policy surface
 

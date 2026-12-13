@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--turns", type=int, default=40)
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="gpt-6.2-sol")
-    parser.add_argument("--memory-mode", choices=("M1", "M2"), default="M1")
+    parser.add_argument("--memory-mode", choices=("M1", "M2", "M3"), default="M1")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.reset_steps_used < args.max_episode_steps:
@@ -48,12 +48,13 @@ def main():
             raise RuntimeError("expected one initial wrist image")
         return prompt(card.task_language, steps=budget, turns=args.turns, seconds=args.seconds)
 
-    # Single-use process. Never replace the controller or share a previous workspace.
+    # One fresh process and workspace per episode. Install hooks before tool registration.
     args.output.mkdir(parents=True, exist_ok=False)
     robot_spec.ProcessDaemon = daemon
     joints = install_recorder(tools)
     play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl",
-                                  joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget)
+                                  joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget,
+                                  libero_tools=tools)
     play.build_prompt = build_prompt
     if args.boot_only:
         toolkit, daemons = host.boot(cell, args.output, env_only=True, rpent_root=args.rpent_root)

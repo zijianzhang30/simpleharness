@@ -21,6 +21,8 @@ def _select(history, frames):
     t = history[-1]
     previous = history[-2] if len(history) > 1 else None
     if t.action == "move":
+        if t.status == "stalled":
+            return "stalled", (t,)
         if (previous and previous.after == t.before and _low_progress(previous, frames)
                 and _low_progress(t, frames)):
             return "two_low_progress_moves", (previous, t)
@@ -54,8 +56,8 @@ class Retrieval:
     """Hold at most one event until H2 assembles the Cell's final feedback."""
 
     def __init__(self, mode):
-        if mode not in ("M1", "M2"):
-            raise ValueError("memory_mode must be M1 or M2")
+        if mode not in ("M1", "M2", "M3"):
+            raise ValueError("memory_mode must be M1, M2 or M3")
         self.mode = mode
         self.pending = None
 
@@ -77,7 +79,7 @@ class Retrieval:
         self.pending = None
         ids = list(dict.fromkeys(i for t in selected for i in (t.before, t.after)))
         positions, added = {}, []
-        if self.mode == "M2":
+        if self.mode != "M1":
             for i in ids:
                 rgb = frames[i].rgb
                 position = next((j for j, image in enumerate(displayed)
@@ -89,9 +91,9 @@ class Retrieval:
                 positions[str(i)] = position
         event = dict(event="retrieval", mode=self.mode, reason=reason, latest_transition=self.latest,
                      transitions=[t.id for t in selected], frames=ids, added=added,
-                     image_indices=positions, provided=self.mode == "M2")
+                     image_indices=positions, provided=self.mode != "M1")
         record(event)
-        if self.mode == "M2":
+        if self.mode != "M1":
             return dict(reason=reason, latest_transition=self.latest, frame_to_image_index_zero_based=positions,
                         history=[_summary(t, frames) for t in selected])
         return None

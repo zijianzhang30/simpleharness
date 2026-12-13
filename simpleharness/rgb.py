@@ -92,7 +92,7 @@ def _view(rgb, crop, zoom, marks):
 
 
 def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
-             on_transition=None):
+             on_transition=None, progress=None):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
@@ -105,6 +105,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
     frames, by_step, transitions = {}, {}, []
     held = int(initial_gripper)
     fault = False
+    paused_cell = None
 
     def note(event, **details):
         if record is not None:
@@ -180,7 +181,9 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         return result
 
     def execute(action, request, relative=False):
-        nonlocal held, fault
+        nonlocal held, fault, paused_cell
+        if paused_cell is not None and paused_cell == toolkit._cell_index:
+            raise RuntimeError("motion paused after stall, review feedback before the next Cell")
         if fault:
             raise RuntimeError("feedback unavailable or gripper uncertain, motion disabled")
         before = capture(state())
@@ -202,6 +205,12 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
             else:
                 result = robot.set_gripper(gripper=command)
             backend_status = getattr(result, "status", None)
+            if action == "move" and progress is not None:
+                info = progress.consume()
+                backend_status = backend_status or info["status"]
+                if backend_status == "stalled":
+                    paused_cell = toolkit._cell_index
+                note("progress", transition=len(transitions), **info)
             if backend_status == "timeout" or (backend_status == "blocked" and action == "gripper"):
                 fault = True
         except BaseException as exc:
@@ -235,7 +244,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                                                        for a, b in angles)
             if error:
                 status = "timeout" if error == "TimeoutError" else "error"
-            elif backend_status in ("blocked", "timeout"):
+            elif backend_status in ("blocked", "timeout", "stalled"):
                 status = backend_status
             elif end.truncated:
                 status = "truncated"

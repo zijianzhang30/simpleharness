@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .progress import ProgressMonitor
 from .rgb import bind_rgb
 from .retrieval import Retrieval
 
@@ -52,7 +53,14 @@ def install_recorder(libero_tools):
     return joints.get
 
 
-def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None):
+def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
+                libero_tools=None):
+    progress = None
+    if memory_mode == "M3":
+        if libero_tools is None:
+            raise ValueError("M3 requires the LIBERO tools module before host boot")
+        progress = ProgressMonitor(libero_tools.LiberoPrimitives)
+
     class RGBToolkit(base):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -64,10 +72,11 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
             self._retrieval = Retrieval(memory_mode)
             self._record_rgb = record
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
-                     joint_positions=joint_positions, on_transition=self._retrieval.observe)
+                     joint_positions=joint_positions, on_transition=self._retrieval.observe, progress=progress)
 
         def _feedback(self, before, extra):
             # H2 can report a controller error at the horizon before setting truncated.
+            used = None
             if control_budget is not None and self._retrieval.pending is not None:
                 used = self.robo._backend.env_steps()
                 if used is not None and used >= control_budget:
@@ -75,6 +84,10 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                     self._retrieval.pending = None
             evidence = self._retrieval.flush(self._displayed, self._record_rgb)
             if evidence:
+                if evidence["reason"] == "stalled":
+                    evidence["motion_paused_until_next_cell"] = True
+                    if control_budget is not None and used is not None:
+                        evidence["control_steps_left"] = control_budget - used
                 extra = {"interaction_memory": evidence, **extra}
             return super()._feedback(before, extra)
 

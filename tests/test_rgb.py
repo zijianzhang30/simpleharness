@@ -394,9 +394,50 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(h._feedback(None, {}), ({}, []))
         self.assertEqual(receipts(), [])
 
+    def test_stall_pauses_same_cell_and_returns_one_pair(self):
+        class Servo:
+            _recording = True
+
+            def recorded_frame_count(self):
+                return h.robo.ticks
+
+            def move_pose(self, xyz, *, max_steps, **kwargs):
+                h.robo.ticks += max_steps
+                return {"steps_used": max_steps}
+
+        h, r, receipts = self.session("M3", control_budget=290, libero_tools=NS(LiberoPrimitives=Servo))
+        servo = Servo()
+        servo.env = NS(raw_obs=lambda: dict(robot0_eef_pos=h.robo.pos, robot0_eef_quat=h.robo.quat))
+
+        def call(**kwargs):
+            servo.move_pose(**kwargs)
+            h.robo.step += 1
+            return NS()  # H2's typed return drops custom fields.
+
+        h.robo.move_pose = call
+        t = r.move(delta=[.08, 0, 0])
+        self.assertEqual((t.status, t.steps, t.reached), ("stalled", 40, False))
+        for dispatch in (lambda: r.gripper(1), lambda: r.move(delta=[.02, 0, 0])):
+            with self.assertRaisesRegex(RuntimeError, "motion paused"):
+                dispatch()
+        self.assertEqual(r.observe().id, t.after)
+        self.assertEqual(len(h._globals["memory"].search()), 1)
+        self.assertEqual(h.robo.ticks, 40)
+        extra, images = h._feedback(None, {})
+        packet = extra["interaction_memory"]
+        self.assertTrue(packet["motion_paused_until_next_cell"])
+        self.assertEqual(packet["control_steps_left"], 250)
+        self.assertEqual(packet["history"][0]["status"], "stalled")
+        self.assertEqual(len(images), 2)
+        self.assertEqual(len(receipts()), 1)
+        self.assertEqual(r.gripper(-1).status, "commanded")
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+
     def test_configuration_and_clipped_feedback(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "LIBERO tools"):
             self.session("M3")
+        with self.assertRaises(ValueError):
+            self.session("M4")
         h, r, receipts = self.session("M2")
         self.stall(h, ticks=2)
         r.move(delta=[.06, 0, 0])
