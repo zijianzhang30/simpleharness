@@ -30,6 +30,19 @@ A asks for direct visual corrections. B asks for two independent 10 mm probes an
 
 Use the center of the white disk inside the rings on the last wrist image to score distance to the target. Count distances at most 5 pixels as aligned. The native drawer success flag still refers to the original task. Verify the paired initial image and pose, and subtract the setup steps in `setup.json` from total physical steps. Subtract the sum of `elapsed` in `timing.jsonl` from `policy_wall_s` to estimate wait time outside tools. This includes network and client overhead. The experiment measures a prompted two-probe strategy, with no claim about spontaneous selection of probes.
 
+### Closed-loop Cell timing
+
+Condition C uses the same simulator, camera, starting positions, control allowance and score. Sol generates one bounded Python Cell through structured output. The Cell runs in the regular H2 runtime and controls when to read RGB, how to estimate alignment and whether to move again. If it raises a recoverable error or does not confirm alignment, the host can request one repair using the latest wrist image and remaining budget. A simulated episode ends after at most two generated Cells. The runtime does not supply a target detector, motion mapping or score.
+
+```sh
+python -m tools.run_rgb results/xy-3-C-high --suite libero_goal_swap --task 3 --seed 3 \
+  --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --planar C --seconds 360 --loop-effort high
+```
+
+Use `--loop-effort low` with a different output directory for the lower-effort diagnostic. Run on the Linux simulator host in a dedicated main process. Each Cell has a 30 second execution deadline within the episode time limit. The fixed two-Cell cap replaces the interactive turn budget for C. Model generation has no external tools. Recordings and controllers stay behind the existing RGB Cell boundary.
+
+In C, `result.json` includes the generated Cell times, token summaries, model-reported alignment and steps after setup. Verify alignment separately from the recorded wrist frames. Match the frame state step to `wrist.png`, and use the frame timestamps in `events.jsonl` to find the first observation within tolerance. Compare that latency separately from session duration. C returns after executing the generated code and has no final chat round trip.
+
 ### Comparing memory delivery
 
 Use the same task, model, seed, controller, horizon, reset settings and prompt in both modes. On a host already configured for 10 settling steps, a paired upper-drawer example is

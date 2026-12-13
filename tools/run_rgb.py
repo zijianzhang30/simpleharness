@@ -24,12 +24,16 @@ def main():
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="gpt-6.2-sol")
     parser.add_argument("--memory-mode", choices=("M1", "M2", "M3"), default="M1")
-    parser.add_argument("--planar", choices=("A", "B"),
+    parser.add_argument("--planar", choices=("A", "B", "C"),
                         help="paired red-ring plate alignment on an M3 LIBERO-PRO host")
+    parser.add_argument("--loop-effort", choices=("high", "low"),
+                        help="reasoning effort for the closed-loop Cell in --planar C (default high)")
     parser.add_argument("--from-stall", nargs=3, metavar=("EPISODE", "TRANSITION", "VIEW"),
                         help="replay to an archived M3 stall, then continue with view A, B or C")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
+    if args.loop_effort and args.planar != "C":
+        parser.error("--loop-effort requires --planar C")
     if not 0 <= args.reset_steps_used < args.max_episode_steps:
         parser.error("--reset-steps-used must be non-negative and below the horizon")
     budget = args.max_episode_steps - args.reset_steps_used
@@ -102,6 +106,15 @@ def main():
                 "--disable", "multi_agent_v2", "-c", 'web_search="disabled"', argv[-1]]
 
     play._codex_argv = cells_only
+    if args.planar == "C":
+        from tools.planar_loop import run_episode
+        result = run_episode(play, host, cell, args.output, seconds=args.seconds, model=args.model,
+                             codex_bin="codex", codex_home=None, rpent_root=args.rpent_root,
+                             effort=args.loop_effort or "high")
+        print(json.dumps({k: result.get(k) for k in ("status", "steps", "policy_wall_s")}))
+        if result["status"] != "completed":
+            raise SystemExit(1)
+        return
     result = play.play_episode(cell, args.output, arm="cells", model=args.model, reasoning_effort="high",
                                max_turns=args.turns, budget_s=args.seconds, max_attempts=1,
                                robot="libero", primitives="no-vla", rpent_root=args.rpent_root,

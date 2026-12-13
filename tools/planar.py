@@ -18,7 +18,7 @@ CONDITIONS = {
 }
 
 
-def planar_prompt(mode, turns, seconds):
+def planar_guide(turns, seconds):
     task = ("Center the red-ringed white plate in the wrist image. Align the center of its circular rings to pixel "
             "(column 128, row 128), zero-based, right and down positive. Minimize final Euclidean pixel error. "
             "Finish when visually within 5 pixels. Do not grasp. No automatic success signal.")
@@ -28,8 +28,11 @@ def planar_prompt(mode, turns, seconds):
     motion = """robo.move(delta=[dx,dy,0]) or robo.move(pose=[x,y,1.175]) uses metres in the world XY plane. The host holds z=1.175, pitch=yaw=0 and keeps the gripper open. No gripper commands allowed. Check actual motion. Position tolerance is 0.002 m. XY travel <=0.100 m per move. Bounds x [-0.22,0.12], y [-0.19,0.16].
 Each move automatically saves before and after frames. The return value has before, after, steps, actual_delta (world xyz), actual_rotation (xyzw), status, reached and error_m. Print or return data explicitly. All moves including probes count. Several calls can share one Cell.
 """
-    return (common[:common.index("robo.move(")] + motion + common[common.index("memory.read("):]
-            + "\n" + CONDITIONS[mode] + "\n")
+    return common[:common.index("robo.move(")] + motion + common[common.index("memory.read("):]
+
+
+def planar_prompt(mode, turns, seconds):
+    return planar_guide(turns, seconds) + "\n" + CONDITIONS[mode] + "\n"
 
 
 def restrict_xy(api, remaining):
@@ -123,4 +126,5 @@ def install_planar(play, tools, joints, output, seed, mode, turns, seconds):
         return planar_prompt(mode, turns, seconds)
 
     play.ArmToolkit = Planar
-    play.build_prompt = build_prompt
+    if mode != "C":
+        play.build_prompt = build_prompt
