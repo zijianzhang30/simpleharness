@@ -278,5 +278,134 @@ class RGBTests(unittest.TestCase):
             tools.dump_state(NS(env=env), store)
 
 
+
+class FeedbackHost(Host):
+    """Simulate H2's per-Cell assembly, including explicit displays."""
+
+    def __init__(self):
+        super().__init__()
+        self._displayed = self.displayed
+
+    def _feedback(self, before, extra):
+        images = list(self._displayed)
+        self._displayed.clear()
+        self._cell_index += 1
+        return extra, images
+
+
+class RetrievalTests(unittest.TestCase):
+    def session(self, mode, **options):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "events.jsonl"
+        host = toolkit_for(FeedbackHost, path, memory_mode=mode, **options)()
+        def receipts():
+            return [e for e in map(json.loads, path.read_text().splitlines()) if e["event"] == "retrieval"]
+        return host, host._globals["robo"], receipts
+
+    @staticmethod
+    def stall(host, ticks=150):
+        def move_pose(**kwargs):
+            host.robo.step += 1
+            host.robo.ticks += ticks
+        host.robo.move_pose = move_pose
+
+    def test_same_trigger_in_both_modes_and_no_extra_physics(self):
+        for mode in ("M1", "M2"):
+            h, r, receipts = self.session(mode)
+            self.stall(h)
+            t = r.move(delta=[.03, 0, 0])
+            h._globals["look"](t.after)
+            extra, images = h._feedback(None, {"stdout": "saved"})
+            self.assertEqual(h.robo.ticks, 150)
+            self.assertEqual(len(h.robo.images), 2)
+            self.assertEqual(receipts()[0]["reason"], "step_limit")
+            self.assertEqual(receipts()[0]["provided"], mode == "M2")
+            self.assertEqual(extra["stdout"], "saved")
+            if mode == "M1":
+                self.assertEqual(len(images), 1)
+                self.assertNotIn("interaction_memory", extra)
+            else:
+                evidence = extra["interaction_memory"]
+                self.assertEqual(evidence["frame_to_image_index_zero_based"], {"1": 0, "0": 1})
+                self.assertEqual(evidence["history"][0]["requested_delta_m"], (.03, 0., 0.))
+                self.assertEqual(evidence["history"][0]["actual_delta_m"], (0., 0., 0.))
+                self.assertEqual([int(a[0, 0, 0]) for a in images], [1, 0])
+            self.assertEqual(h._feedback(None, {}), ({}, []))
+
+    def test_progress_pair_and_one_packet_per_cell(self):
+        h, r, receipts = self.session("M2")
+        self.stall(h, ticks=8)
+        r.move(pose=[.03, 0, 1])
+        t = r.move(delta=[.04, 0, 0])
+        h._globals["look"](t.before, crop=(0, 0, 4, 4))
+        extra, images = h._feedback(None, {})
+        self.assertEqual(extra["interaction_memory"]["reason"], "two_low_progress_moves")
+        self.assertEqual(len(images), 4)
+        self.assertEqual(len(receipts()), 1)
+        self.assertEqual(receipts()[0]["added"], [0, 1, 2])
+        self.assertEqual(receipts()[0]["transitions"], [0, 1])
+
+    def test_sub_tolerance_no_progress_across_cells(self):
+        h, r, receipts = self.session("M2")
+        self.stall(h, ticks=0)
+        r.move(delta=[.005, 0, 0])
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+        r.move(delta=[.005, 0, 0])
+        h._feedback(None, {})
+        self.assertEqual(receipts()[0]["reason"], "two_low_progress_moves")
+
+    def test_terminal_and_normal_actions_remain_quiet(self):
+        h, r, receipts = self.session("M2")
+        r.move(delta=[.03, 0, 0])
+        r.gripper(1)
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+        self.stall(h)
+        r.move(delta=[.03, 0, 0])
+        def end(**kwargs):
+            h.robo.terminated = True
+            h.robo.step += 1
+        h.robo.move_pose = end
+        r.move(delta=[.03, 0, 0])
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+        self.assertEqual(receipts(), [])
+
+    def test_gripper_no_op_and_reversed_motion(self):
+        h, r, receipts = self.session("M2")
+        h.robo.set_gripper = lambda **kw: None
+        r.gripper(1)
+        _, images = h._feedback(None, {})
+        self.assertEqual(len(images), 1)
+        self.assertEqual(receipts()[0]["reason"], "gripper_no_steps")
+        def reversed_gap(**kw):
+            h.robo.step += 1
+            h.robo.ticks += 5
+            h.robo.opening -= .005
+        h.robo.set_gripper = reversed_gap
+        r.gripper(-1)
+        extra, images = h._feedback(None, {})
+        self.assertEqual(len(images), 2)
+        self.assertEqual(extra["interaction_memory"]["reason"], "opposite_gap_change")
+
+    def test_control_horizon_suppresses_pending_feedback(self):
+        h, r, receipts = self.session("M2", control_budget=150)
+        self.stall(h)
+        r.move(delta=[.06, 0, 0])
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+        self.assertEqual(receipts(), [])
+
+    def test_configuration_and_clipped_feedback(self):
+        with self.assertRaises(ValueError):
+            self.session("M3")
+        h, r, receipts = self.session("M2")
+        self.stall(h, ticks=2)
+        r.move(delta=[.06, 0, 0])
+        h._globals["look"]([0, 1])
+        extra, images = h._feedback(None, {"stdout": "x" * 25000})
+        self.assertEqual(len(images), 2)
+        self.assertEqual(receipts()[0]["added"], [])
+        self.assertEqual(next(iter(extra)), "interaction_memory")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,23 @@ python -m tools.run_rgb results/episode --suite libero_10_task --task 8 --seed 4
 
 The first command checks the simulator, initial wrist image and joint readout without a model call. The second runs one episode. The default horizon is 520 simulator steps including reset settling. Match the host reset settings before comparing layouts. The development pilot used 10 settling steps. A standard installation may use a different count.
 
+### Comparing memory delivery
+
+Use the same task, model, seed, controller, horizon, reset settings and prompt in both modes. On a host already configured for 10 settling steps, a paired upper-drawer example is
+
+```sh
+python -m tools.run_rgb results/upper-m1 --suite libero_goal_swap --task 3 --seed 20 --max-episode-steps 300 --reset-steps-used 10 --memory-mode M1
+python -m tools.run_rgb results/upper-m2 --suite libero_goal_swap --task 3 --seed 20 --max-episode-steps 300 --reset-steps-used 10 --memory-mode M2
+```
+
+Set `--reset-steps-used` to the actual settling cost in the host. It affects budget reporting and suppression of end-of-episode feedback only. The simulator controls reset behavior. Confirm that the task instruction requests opening the top layer and putting the bowl inside.
+
+* **M1** (default) records eligible events for analysis without sending extra information. Model-initiated history access stays available in both modes.
+* **M2** adds one `interaction_memory` packet for the latest qualifying event at the end of a Cell. It includes the action IDs, requested and measured changes, and frame IDs mapped to zero-based image positions. Whole RGB arrays already displayed in that Cell are reused. Displayed crops and annotations do not replace the original frames. No automatic motion or new camera capture occurs.
+* Qualifying events include a missed target, step limit, controller block or timeout. Two consecutive translations of at least 3 mm that each leave at least 80% of the requested distance unresolved select both transitions. Explicit gripper errors, zero-step commands and opening changes over 2 mm opposite to the command also qualify. These thresholds are pilot settings. A stationary gripper can indicate contact.
+* Terminal state, missing post-frame or exhausted control budget suppresses automatic retrieval. A Cell can issue several actions before receiving feedback. Inspect `latest_transition` and the selected transition IDs to distinguish history from the most recent state. This mechanism cannot interrupt an ongoing servo call.
+* Compare `retrieval` events in `events.jsonl` using `provided`, `added` and `image_indices`. Check actual tool output for delivery, the native success predicate for completion, and the step ledger for motion cost. Delivery alone does not establish causal use.
+
 ### Policy surface
 
 | Call | Result |

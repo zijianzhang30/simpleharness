@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .rgb import bind_rgb
+from .retrieval import Retrieval
 
 
 def disable_depth(env_server):
@@ -51,7 +52,7 @@ def install_recorder(libero_tools):
     return joints.get
 
 
-def toolkit_for(base, trace_path, *, joint_positions=None):
+def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None):
     class RGBToolkit(base):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -60,8 +61,22 @@ def toolkit_for(base, trace_path, *, joint_positions=None):
                 with Path(trace_path).open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(event | {"cell": self._cell_index}, allow_nan=False) + "\n")
 
+            self._retrieval = Retrieval(memory_mode)
+            self._record_rgb = record
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
-                     joint_positions=joint_positions)
+                     joint_positions=joint_positions, on_transition=self._retrieval.observe)
+
+        def _feedback(self, before, extra):
+            # H2 can report a controller error at the horizon before setting truncated.
+            if control_budget is not None and self._retrieval.pending is not None:
+                used = self.robo._backend.env_steps()
+                if used is not None and used >= control_budget:
+                    self._record_rgb({"event": "retrieval_suppressed", "reason": "control_budget"})
+                    self._retrieval.pending = None
+            evidence = self._retrieval.flush(self._displayed, self._record_rgb)
+            if evidence:
+                extra = {"interaction_memory": evidence, **extra}
+            return super()._feedback(before, extra)
 
         def get_tools_spec(self):
             specs = super().get_tools_spec()

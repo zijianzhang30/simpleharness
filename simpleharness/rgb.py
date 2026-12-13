@@ -91,7 +91,8 @@ def _view(rgb, crop, zoom, marks):
     return image if zoom == 1 else image.repeat(zoom, axis=0).repeat(zoom, axis=1)
 
 
-def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1):
+def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
+             on_transition=None):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
@@ -253,6 +254,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                            end and end.terminated, end and end.truncated, error)
             transitions.append(t)
             note("transition", **asdict(t))
+            if on_transition is not None:
+                on_transition(transitions, frames)
         if fault:
             raise RuntimeError("unconfirmed action, motion disabled. Inspect memory.read()")
         return t
