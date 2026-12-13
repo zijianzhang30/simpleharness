@@ -33,4 +33,10 @@ The annotation list follows the archive schema with `id`, `task`, `seed`, `camer
 
 The offline design uses A for single-view estimation, A+ for direct two-view estimation, and B for two-view correspondence followed by triangulation. For the planned 24 robot episodes, compare A, B, C and D on six shared layouts. C uses explicitly enabled depth and D chooses when to use it. Simulator depth is an idealized measurement reference. The previously identified F16 frame is a development diagnostic.
 
+## Wrist-only online conditions
+
+Use `simpleharness.online.toolkit_for(ArmToolkit, group, trace_path)` as the H2 Cell host class, attach the initial wrist image, and build the policy text with `simpleharness.online.prompt`. B and D can choose a free-space inspection pose using the same `move` call. The pose is selected during the episode. A and C localize from one wrist frame at a time. They can still observe again as manipulation progresses.
+
+The host writes traces for observations, view-only movement, estimator choice and depth use. After the native episode finishes, call `score_trace(episode_dir)` together with the native success predicate. Its error compares the reported point with the archived surface at the model's selected pixel. This measures the accuracy of the 3D estimate at that anchor. Task success also depends on selecting the right object and executing the manipulation. `tools/summarize_online.py` checks matched initial states and wrist images before comparing groups.
+
 Run local checks with `python -m unittest discover -s tests -v`.

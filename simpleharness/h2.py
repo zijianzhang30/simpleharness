@@ -32,7 +32,7 @@ def read_depth(archive):
         return layers["array" if "array" in layers.files else layers.files[0]]
 
 
-def bind_h2(toolkit, *, allow_depth=False, record=None):
+def bind_h2(toolkit, *, allow_depth=False, cameras=CAMERAS, allow_inspection_motion=True, record=None):
     """Install per-episode bindings into H2's existing Python Cell namespace."""
     if "memory" in toolkit._globals:
         raise ValueError("bindings are already installed for this episode")
@@ -47,9 +47,10 @@ def bind_h2(toolkit, *, allow_depth=False, record=None):
             record(event.copy())
         return event
 
-    def observe(camera="agentview"):
-        if camera not in CAMERAS:
-            raise ValueError("choose agentview or wrist")
+    def observe(camera=None):
+        camera = cameras[0] if camera is None else camera
+        if camera not in cameras:
+            raise ValueError(f"available cameras: {', '.join(cameras)}")
         robot_state = robot.state()
         step = int(robot_state.step)
         image = np.array(robot.image(camera, resolution="low", step=step), copy=True)
@@ -61,7 +62,8 @@ def bind_h2(toolkit, *, allow_depth=False, record=None):
         state = {key: getattr(robot_state, key) for key in PROPRIOCEPTION if hasattr(robot_state, key)}
         frame = Frame(len(frames), camera, step, image, calibration, state, scene_revision)
         frames[frame.id] = frame
-        note("observe", frame=frame.id, camera=camera, step=step)
+        note("observe", frame=frame.id, camera=camera, step=step,
+             camera_origin=calibration.camera_to_world[:3, 3].tolist())
         return frame
 
     def pixel_to_3d(frame_id, pixel_rc, depth_m):
@@ -78,11 +80,13 @@ def bind_h2(toolkit, *, allow_depth=False, record=None):
             raise ValueError("depth and RGB have different dimensions")
         value = float(depth[int(row), int(col)])
         valid = isfinite(value) and value > 0
-        note("measure_depth", frame=frame_id, valid=valid)
+        note("measure_depth", frame=frame_id, pixel_rc=(row, col), depth_m=value if valid else None, valid=valid)
         return value if valid else None
 
     def locate(frame_a, pixel_a, frame_b, pixel_b, *, target=None):
         first, second = frames[frame_a], frames[frame_b]
+        pixel_a = first.calibration.check_pixel(pixel_a)
+        pixel_b = second.calibration.check_pixel(pixel_b)
         if first.scene_revision == scene_revision and second.scene_revision == scene_revision:
             result = triangulate(first.calibration, pixel_a, second.calibration, pixel_b)
         else:
@@ -90,8 +94,8 @@ def bind_h2(toolkit, *, allow_depth=False, record=None):
         if target is not None and result.xyz is not None:
             estimates[target] = {"xyz": result.xyz, "scene_revision": scene_revision,
                                  "observations": ((frame_a, tuple(pixel_a)), (frame_b, tuple(pixel_b)))}
-        note("triangulate", frames=(frame_a, frame_b), reason=result.reason, angle_deg=result.angle_deg,
-             reprojection_errors_px=result.reprojection_errors_px)
+        note("triangulate", frames=(frame_a, frame_b), pixels_rc=(tuple(pixel_a), tuple(pixel_b)), xyz=result.xyz,
+             reason=result.reason, angle_deg=result.angle_deg, reprojection_errors_px=result.reprojection_errors_px)
         return result
 
     def execute(action, operation, may_move_target, **parameters):
@@ -101,17 +105,21 @@ def bind_h2(toolkit, *, allow_depth=False, record=None):
             memory["scene_revision"] = scene_revision
         event = {"action": action, "parameters": parameters, "scene_revision": scene_revision}
         actions.append(event)
+        inspection = action == "move" and not may_move_target
         try:
             result = operation(**parameters)
         except Exception:
             event["status"] = "error"
-            note(action, outcome="error", scene_revision=scene_revision)
+            note(action, outcome="error", inspection=inspection, scene_revision=scene_revision)
             raise
         event.update(status="returned", result=result)
-        note(action, outcome="returned", scene_revision=scene_revision)
+        note(action, outcome="returned", inspection=inspection, scene_revision=scene_revision,
+             steps=int(getattr(result, "steps_used", 0)), reached=getattr(result, "reached", None))
         return result
 
     def move(xyz, *, gripper, target_pitch=None, target_yaw=None, may_move_target=True):
+        if not may_move_target and not allow_inspection_motion:
+            raise ValueError("view-only motions are unavailable in this condition")
         return execute("move", robot.move_pose, may_move_target, xyz=xyz, gripper=gripper,
                        target_pitch=target_pitch, target_yaw=target_yaw)
 

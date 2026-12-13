@@ -1,11 +1,14 @@
 import json
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
 import numpy as np
 
 from simpleharness import Camera, bind_h2, triangulate
+from simpleharness.online import score_trace, toolkit_for
 from simpleharness.replay import score
 
 
@@ -98,6 +101,35 @@ class SimpleHarnessTests(unittest.TestCase):
         calibration = Camera(k, transform, 100, 80)
         transform[0, 3] = 1
         self.assertEqual(calibration.back_project((40, 50), 1), (0, 0, 1))
+
+    def test_live_condition_limits_camera_and_requires_geometry_evidence(self):
+        class Base:
+            def __init__(self):
+                self.robo = FakeH2()
+                self._globals = {}
+                self._cell_index = 1
+
+        with TemporaryDirectory() as folder:
+            trace = Path(folder) / "simpleharness-events.jsonl"
+            fixed = toolkit_for(Base, "A", trace)()._globals
+            with self.assertRaises(ValueError):
+                fixed["robo"].observe("agentview")
+            with self.assertRaises(ValueError):
+                fixed["robo"].move((0, 0, 0), gripper=-1, may_move_target=False)
+            self.assertNotIn("triangulate_views", fixed)
+            active = toolkit_for(Base, "B", trace)()._globals
+            robot = active["robo"]
+            first = robot.observe()
+            with self.assertRaises(ValueError):
+                active["report_localization"](first.id, (40, 50), (0, 0, 1), method="triangulation")
+            robot.move((0.2, 0, 0), gripper=-1, may_move_target=False)
+            second = robot.observe()
+            point = active["triangulate_views"](first.id, (40, 50), second.id, (40, 30)).xyz
+            active["report_localization"](first.id, (40, 50), point, method="triangulation")
+            summary = score_trace(Path(folder))
+            self.assertEqual(summary["inspection_moves"], 1)
+            self.assertEqual(summary["wrist_observations"], 2)
+            self.assertEqual(summary["reported_localizations"], 1)
 
 
 if __name__ == "__main__":
