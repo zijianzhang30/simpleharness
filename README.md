@@ -13,6 +13,23 @@ python -m tools.run_rgb results/episode --suite libero_10_task --task 8 --seed 4
 
 The first command checks the simulator, initial wrist image and joint readout without a model call. The second runs one episode. The default horizon is 520 simulator steps including reset settling. Match the host reset settings before comparing layouts. The development pilot used 10 settling steps. A standard installation may use a different count.
 
+### Paired XY alignment
+
+The optional `--planar` experiment uses the red-ringed plate in the upper-drawer scene as a stationary visual target. It changes the task to centering the plate at wrist pixel (128, 128). Use the same LIBERO-PRO 1.0 host and reset settings for both conditions.
+
+```sh
+for seed in 3 7 12 16 28 33; do
+  for mode in A B; do
+    python -m tools.run_rgb "results/xy-${seed}-${mode}" --suite libero_goal_swap --task 3 --seed "$seed" \
+      --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --planar "$mode" --turns 12 --seconds 360
+  done
+done
+```
+
+A asks for direct visual corrections. B asks for two independent 10 mm probes and a model-written estimate from measured displacements. No fitted mapping or target measurements are supplied. Both conditions start with a fresh memory, a 256 × 256 wrist image, an open gripper and 80 control steps including all probes. The host commands fixed height, pitch and yaw. Check measured rotation and height drift in the recorded frames. The 2 mm position tolerance is scoped to this mode. The standard RGB default remains 12 mm.
+
+Use the center of the white disk inside the rings on the last wrist image to score distance to the target. Count distances at most 5 pixels as aligned. The native drawer success flag still refers to the original task. Verify the paired initial image and pose, and subtract the setup steps in `setup.json` from total physical steps. Subtract the sum of `elapsed` in `timing.jsonl` from `policy_wall_s` to estimate wait time outside tools. This includes network and client overhead. The experiment measures a prompted two-probe strategy, with no claim about spontaneous selection of probes.
+
 ### Comparing memory delivery
 
 Use the same task, model, seed, controller, horizon, reset settings and prompt in both modes. On a host already configured for 10 settling steps, a paired upper-drawer example is

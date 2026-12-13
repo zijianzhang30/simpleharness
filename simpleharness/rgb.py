@@ -92,12 +92,16 @@ def _view(rgb, crop, zoom, marks):
 
 
 def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
-             on_transition=None, progress=None):
+             on_transition=None, progress=None, position_tol=None):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
     if initial_gripper not in (-1, 1):
         raise ValueError("initial_gripper must match the host's reset command")
+    if position_tol is not None and (isinstance(position_tol, bool) or not 0 < position_tol <= .012):
+        raise ValueError("position_tol must be in (0, 0.012] metres")
+    tolerance = .012 if position_tol is None else float(position_tol)
+    servo_options = {} if position_tol is None else {"tol": tolerance}
     robot = toolkit.robo
     if control_steps is None:
         control_steps = getattr(getattr(robot, "_backend", None), "env_steps", None)
@@ -201,7 +205,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         try:
             if action == "move":
                 pitch, yaw = target[3:] if len(target) == 5 else (None, None)
-                result = robot.move_pose(xyz=list(target[:3]), target_pitch=pitch, target_yaw=yaw, gripper=held)
+                result = robot.move_pose(xyz=list(target[:3]), target_pitch=pitch, target_yaw=yaw,
+                                         gripper=held, **servo_options)
             else:
                 result = robot.set_gripper(gripper=command)
             backend_status = getattr(result, "status", None)
@@ -240,7 +245,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 if action == "move":
                     residual = dist(end.eef_pos, target[:3])
                     angles = zip(target[3:], (end.eef_pitch, end.eef_yaw))
-                    reached = residual <= 0.012 and all(abs(atan2(sin(a-b), cos(a-b))) <= 0.05
+                    reached = residual <= tolerance and all(abs(atan2(sin(a-b), cos(a-b))) <= 0.05
                                                        for a, b in angles)
             if error:
                 status = "timeout" if error == "TimeoutError" else "error"

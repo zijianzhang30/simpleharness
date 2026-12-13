@@ -54,7 +54,7 @@ def install_recorder(libero_tools):
 
 
 def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
-                libero_tools=None):
+                libero_tools=None, position_tol=None):
     progress = None
     if memory_mode == "M3":
         if libero_tools is None:
@@ -73,7 +73,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
             self._record_rgb = record
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
                      joint_positions=joint_positions, on_transition=self._retrieval.observe,
-                     initial_gripper=initial_gripper, progress=progress)
+                     initial_gripper=initial_gripper, progress=progress, position_tol=position_tol)
 
         def _feedback(self, before, extra):
             # H2 can report a controller error at the horizon before setting truncated.
@@ -103,7 +103,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
     return RGBToolkit
 
 
-def prompt(task, *, steps, turns, seconds):
+def prompt(task, *, steps, turns, seconds, position_tol=.012):
     return f"""Task: {task}
 Control the simulated Panda through persistent Python cells. You have wrist RGB and measured robot state.
 The initial image is high resolution. Subsequent frames use a 256x256 raster. You choose which to display.
@@ -115,7 +115,7 @@ f = robo.observe("wrist") returns an object with f.id, f.time_s, f.rgb and f.sta
 robo.move(pose=[x,y,z]) or robo.move(delta=[dx,dy,dz]) moves in world axes, holding the gripper command.
 Optionally append pitch and yaw in radians, absolute for pose and increments for delta.
 Use small safe motions within workspace, at most 0.30 m planar travel per command. Check feedback.
-H2 servo tolerances are 0.012 m and 0.05 rad. robo.gripper(+1) closes, robo.gripper(-1) opens.
+H2 servo tolerances are {position_tol:g} m and 0.05 rad. robo.gripper(+1) closes, robo.gripper(-1) opens.
 Both actions automatically save before and after frames and return a transition with their IDs, status,
 steps, actual_delta (world xyz), actual_rotation (xyzw), opening_delta, reached, error_m, terminated and
 truncated. A gripper command alone does not establish grasp success.

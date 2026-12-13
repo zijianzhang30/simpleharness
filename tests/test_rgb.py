@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 
 from simpleharness import bind_rgb
-from simpleharness.libero_rgb import disable_depth, install_recorder, toolkit_for
+from simpleharness.libero_rgb import disable_depth, install_recorder, prompt, toolkit_for
 
 
 class Robot:
@@ -101,6 +101,31 @@ class RGBTests(unittest.TestCase):
         self.assertEqual((self.host.images, self.host.feedback), ("none", "pure"))
         self.assertFalse(hasattr(self.r.observe(), "calibration"))
         json.dumps(self.events, allow_nan=False)
+
+    def test_position_tolerance_is_used_by_servo_feedback_and_prompt(self):
+        with TemporaryDirectory() as folder:
+            tool = toolkit_for(Host, Path(folder) / "events.jsonl", position_tol=.001)()
+            native = tool.robo.move_pose
+            observed = []
+
+            def move(*, tol, **kwargs):
+                observed.append(tol)
+                return native(**kwargs)
+
+            tool.robo.move_pose = move
+            t = tool._globals["robo"].move(delta=[.010, 0., 0.])
+            self.assertEqual(observed, [.001])
+            self.assertAlmostEqual(t.error_m, .002)
+            self.assertFalse(t.reached)
+            self.assertEqual(t.status, "not_reached")
+            args = dict(task="align", steps=80, turns=12, seconds=360)
+            self.assertIn("0.001 m and 0.05 rad", prompt(**args, position_tol=.001))
+            self.assertIn("0.012 m and 0.05 rad", prompt(**args))
+
+    def test_reject_invalid_or_relaxed_tolerances(self):
+        for tol in (0, -1, .013, float("nan"), float("inf"), True):
+            with self.subTest(tol=tol), self.assertRaises(ValueError):
+                bind_rgb(Host(), position_tol=tol)
 
     def test_gripper_is_independent_and_latched(self):
         t = self.r.gripper(1)
