@@ -46,6 +46,34 @@ After a stall, further motion and gripper requests in that Cell raise an excepti
 
 For other backends, `StallDetector` accepts absolute errors sampled at consistent intervals for a fixed target. The host owns timekeeping, fresh measurements, trajectory tracking, interruption and confirmation of a stationary state. Fit the interval and thresholds to the hardware. Preserve the controller's fault and hold rules. The LIBERO adapter does not control hardware.
 
+### Comparing history at the same stall
+
+The upper-drawer diagnostic varies the information available when a fresh policy takes over an archived move. The A/B/C labels below apply only to this experiment. Each condition gets the same current wrist frame, measured robot state and motion feedback.
+
+| View | Extra information at the handoff |
+| --- | --- |
+| A | None |
+| B | The wrist image and state immediately before the move |
+| C | Optional `read_history(ages)` tool for past wrist frames and measured records |
+
+Age 1 means just before the interrupted move. Each higher age goes back one action. C can make up to three successful reads of one to three ages each. A failed request returns no images. The tool only has access to the recorded prefix. It is an experiment adapter and adds no robot command.
+
+Run the offline diagnostic against a parent directory containing only upper-drawer M3 episode folders with `events.jsonl` and `wrist.png/`. It uses the existing H2 host, Codex CLI and model access. Each decision runs in isolation. The runner writes the shuffled plan, inputs, model choices, rejected requests and verified reads. Score the answers separately using held-out physical evidence. Accuracy on a classification question alone cannot establish a manipulation benefit.
+
+```sh
+python -m tools.evaluate_stalls results/drawer-archives results/decisions
+```
+
+For an online comparison, specify the same host reset settings, task, seed, horizon and a zero-based stalled transition ID from the source log. The following example assumes transition 3 stalled. Use a fresh output directory for each view.
+
+```sh
+python -m tools.run_rgb results/branch-a --suite libero_goal_swap --task 3 --seed 20 \
+  --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 \
+  --from-stall results/drawer-archives/upper20-M3 3 A
+```
+
+The runner replays numeric requests through the simulator, checking the measured endpoints, action status, control costs and held gripper command. Hosts that produce `settled-state.json` must reproduce the same reset record. Review `handoff.json` for the checks and remaining budget. The new policy starts with an empty Cell namespace and interaction memory. Prior chat and model-defined variables are excluded. All three branches use normal M3 feedback for subsequent actions. The clock restarts, while the prefix consumes its original control steps and Cell allowance. The full video includes the prefix. `events.jsonl` starts at the handoff and `prefix.jsonl` contains the replay.
+
 ### Policy surface
 
 | Call | Result |

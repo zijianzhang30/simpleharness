@@ -24,12 +24,23 @@ def main():
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="gpt-6.2-sol")
     parser.add_argument("--memory-mode", choices=("M1", "M2", "M3"), default="M1")
+    parser.add_argument("--from-stall", nargs=3, metavar=("EPISODE", "TRANSITION", "VIEW"),
+                        help="replay to an archived M3 stall, then continue with view A, B or C")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.reset_steps_used < args.max_episode_steps:
         parser.error("--reset-steps-used must be non-negative and below the horizon")
     budget = args.max_episode_steps - args.reset_steps_used
     cell = host.cell_from_args(args)
+    if args.from_stall:
+        source, transition, mode = args.from_stall
+        if (args.boot_only or args.memory_mode != "M3" or not transition.isdecimal()
+                or mode not in ("A", "B", "C")):
+            parser.error("--from-stall requires M3, a transition ID and A/B/C, without --boot-only")
+        source = Path(source).resolve()
+        meta = json.loads((source / "result.json").read_text())
+        if any(meta[k] != getattr(cell, k) for k in ("suite", "task", "seed", "max_episode_steps")):
+            parser.error("the episode and current simulator settings must match")
     host.resolve_rpent_root(args.rpent_root)
     from robots.libero import robot_spec, tools
 
@@ -52,10 +63,15 @@ def main():
     args.output.mkdir(parents=True, exist_ok=False)
     robot_spec.ProcessDaemon = daemon
     joints = install_recorder(tools)
-    play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl",
-                                  joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget,
-                                  libero_tools=tools)
-    play.build_prompt = build_prompt
+    if args.from_stall:
+        from tools.continue_stall import install_handoff
+        install_handoff(play, tools, joints, source, args.output, int(transition), mode, budget,
+                        args.turns, args.seconds)
+    else:
+        play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl",
+                                      joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget,
+                                      libero_tools=tools)
+        play.build_prompt = build_prompt
     if args.boot_only:
         toolkit, daemons = host.boot(cell, args.output, env_only=True, rpent_root=args.rpent_root)
         try:

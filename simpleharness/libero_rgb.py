@@ -62,7 +62,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
         progress = ProgressMonitor(libero_tools.LiberoPrimitives)
 
     class RGBToolkit(base):
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args, initial_gripper=-1, **kwargs):
             super().__init__(*args, **kwargs)
 
             def record(event):
@@ -72,7 +72,8 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
             self._retrieval = Retrieval(memory_mode)
             self._record_rgb = record
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
-                     joint_positions=joint_positions, on_transition=self._retrieval.observe, progress=progress)
+                     joint_positions=joint_positions, on_transition=self._retrieval.observe,
+                     initial_gripper=initial_gripper, progress=progress)
 
         def _feedback(self, before, extra):
             # H2 can report a controller error at the horizon before setting truncated.
