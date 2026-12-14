@@ -52,13 +52,23 @@ python -m tools.run_rgb results/upper-m1 --suite libero_goal_swap --task 3 --see
 python -m tools.run_rgb results/upper-m2 --suite libero_goal_swap --task 3 --seed 20 --max-episode-steps 300 --reset-steps-used 10 --memory-mode M2
 ```
 
-Set `--reset-steps-used` to the actual settling cost in the host. It affects budget reporting and suppression of end-of-episode feedback only. The simulator controls reset behavior. Confirm that the task instruction requests opening the top layer and putting the bowl inside.
+Set `--reset-steps-used` to the actual settling cost in the host. This reduces the reported budget, caps stationary gripper actions and suppresses feedback at the horizon. The simulator controls reset behavior. Confirm that the task instruction requests opening the top layer and putting the bowl inside.
 
 * **M1** (default) records eligible events for analysis without sending extra information. Model-initiated history access stays available in all modes.
 * **M2** adds one `interaction_memory` packet for the latest qualifying event at the end of a Cell. It includes the action IDs, requested and measured changes, and frame IDs mapped to zero-based image positions. Whole RGB arrays already displayed in that Cell are reused. Displayed crops and annotations do not replace the original frames. No automatic motion or new camera capture occurs.
 * Qualifying events include a missed target, step limit, controller block or timeout. Two consecutive translations of at least 3 mm that each leave at least 80% of the requested distance unresolved select both transitions. Explicit gripper errors, zero-step commands and opening changes over 2 mm opposite to the command also qualify. These thresholds are pilot settings. A stationary gripper can indicate contact.
 * Terminal state, missing post-frame or exhausted control budget suppresses automatic retrieval. A Cell can issue several actions before receiving feedback. Inspect `latest_transition` and the selected transition IDs to distinguish history from the most recent state. This mechanism cannot interrupt an ongoing servo call.
 * Compare `retrieval` events in `events.jsonl` using `provided`, `added` and `image_indices`. Check actual tool output for delivery, the native success predicate for completion, and the step ledger for motion cost. Delivery alone does not establish causal use.
+
+### Stationary gripper feedback
+
+Fresh LIBERO RGB episodes in M1, M2 and M3 use the measured Panda finger gap for `robo.gripper(1)` (close) and `robo.gripper(-1)` (open). One call records a single transition. Every physical step counts against the budget. The adapter stops when three consecutive gap readings span at most 0.5 mm, after 20 steps, at the remaining budget or on episode end, whichever comes first. The trace stores these readings in `gripper_progress.gaps_m`.
+
+* Check `settled`, `opening_m`, `holding` and `control_steps_left`. A settled grip has status `commanded`. The gap can indicate an obstruction, including a fixed surface. Confirm that the intended object follows the hand using wrist RGB.
+* If the gap keeps changing until the step cap, `settle_timeout` pauses motion for the rest of the Cell. M2 and M3 return paired observations when budget remains. With zero steps left, a fresh gripper request returns `no_steps` and leaves the last command unchanged.
+* The first recorded frame identifies the gripper profile for stall replay. Older archives keep their original fixed-duration grip. Bare `bind_rgb` integrations retain the host's own gripper behavior.
+
+The policy receives wrist RGB and robot state without depth, camera intrinsics or a camera-to-robot transform. Physical deployment still requires a consistent end-effector frame, measured finger width, robot-specific motion limits and stop handling. Validate timing and gap thresholds on the target controller.
 
 ### Optional M3 motion monitoring
 
@@ -78,7 +88,7 @@ For other backends, `StallDetector` accepts absolute errors sampled at consisten
 
 ### Optional adaptive motion for M3
 
-Enable `--adaptive-motion` for fresh RGB episodes on the LIBERO Panda. The standard M3 profile and the planar and archived-stall experiments keep their original behavior.
+Enable `--adaptive-motion` for fresh RGB episodes on the LIBERO Panda. The additional pose controls below are independent of stationary gripper feedback. Planar and archived-stall experiments leave adaptive motion disabled.
 
 ```sh
 python -m tools.run_rgb results/upper-adaptive --suite libero_goal_swap --task 3 --seed 7 \

@@ -47,6 +47,16 @@ class StallTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.case.packet("D")
 
+    def test_gripper_profile_is_preserved_even_before_first_grip(self):
+        self.assertFalse(self.case.settle_gripper)
+        path = self.root / "events.jsonl"
+        events = list(map(json.loads, path.read_text().splitlines()))
+        events[0]["settle_gripper"] = True
+        path.write_text("".join(json.dumps(e)+"\n" for e in events))
+        case = StallMemory(self.root, 1)
+        self.assertTrue(case.settle_gripper)
+        self.assertEqual(case.packet("A"), self.case.packet("A"))
+
     def test_past_only(self):
         reader = HistoryReader(self.case)
         for ages in ([], [False], [-1], [0], [3], [1, 2, 1, 2]):

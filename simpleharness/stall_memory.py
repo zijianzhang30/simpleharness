@@ -16,10 +16,13 @@ class StallMemory:
         self.episode = Path(episode)
         self.frames = {}
         self.actions = []
+        self.settle_gripper = False
         with (self.episode / "events.jsonl").open(encoding="utf-8") as stream:
             for line in stream:
                 e = json.loads(line)
                 if e["event"] == "frame":
+                    if e["id"] == 0:
+                        self.settle_gripper = e.get("settle_gripper", False)
                     s = e["state"]
                     step = s["step"]
                     if e["camera"] != "wrist" or type(step) is not int or step < 0:

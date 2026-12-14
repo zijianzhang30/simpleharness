@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .progress import estimate_holding
+from .progress import GAP_WINDOW, estimate_holding, gripper_settled
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +65,8 @@ class MotionTransition(Transition):
     blocked: bool
     holding: bool | None
     control_steps_left: int | None
+    settled: bool | None = None
+    opening_m: float | None = None
 
 
 def _grip(command):
@@ -110,7 +112,8 @@ def _view(rgb, crop, zoom, marks):
 
 
 def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
-             on_transition=None, progress=None, position_tol=None, preflight=None, control_budget=None):
+             on_transition=None, progress=None, position_tol=None, preflight=None, control_budget=None,
+             gripper_monitor=None):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
@@ -126,6 +129,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
     adaptive = preflight is not None
     if adaptive and not (callable(preflight) and callable(control_steps) and getattr(progress, "adaptive", False)):
         raise ValueError("adaptive motion requires a reach check, step counter and adaptive monitor")
+    if gripper_monitor is not None and not callable(control_steps):
+        raise ValueError("gripper monitoring requires a step counter")
     start = monotonic()
     frames, by_step, transitions = {}, {}, []
     held = int(initial_gripper)
@@ -208,7 +213,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
     def execute(action, request, relative=False, speed=1., grip=None):
         nonlocal held, fault, paused_cell
         if paused_cell is not None and paused_cell == toolkit._cell_index:
-            raise RuntimeError("motion paused after stall, review feedback before the next Cell")
+            raise RuntimeError("motion paused, review feedback before the next Cell")
         if fault:
             raise RuntimeError("feedback unavailable or gripper uncertain, motion disabled")
         before = capture(state())
@@ -223,6 +228,9 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         count = control_steps() if control_steps else None
         started = monotonic() - start
         error = backend_status = None
+        monitored_grip = action == "gripper" and gripper_monitor is not None
+        gaps = []
+        settled = False if monitored_grip else None
         check = None
         tol = tolerance
         options = servo_options
@@ -249,6 +257,13 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                     if backend_status == "stalled":
                         paused_cell = toolkit._cell_index
                     note("progress", transition=len(transitions), **info)
+            elif monitored_grip:
+                if count is None:
+                    raise RuntimeError("missing gripper step counter")
+                remaining = None if control_budget is None else control_budget - count
+                result, gaps = gripper_monitor.drive(robot, command, remaining)
+                backend_status = getattr(result, "status", None)
+                note("gripper_progress", transition=len(transitions), gaps_m=gaps)
             else:
                 result = robot.set_gripper(gripper=command)
                 backend_status = getattr(result, "status", None)
@@ -269,6 +284,9 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                     if steps < 0 or (steps > 0 and end.step <= s.step):
                         end = None
                         raise RuntimeError("stale state after physical motion")
+                    if monitored_grip and not error and (len(gaps) != steps or
+                            (steps and abs(gaps[-1] - end.gripper_opening) > 1e-5)):
+                        raise RuntimeError("gripper readings disagree with recorded motion")
                 after = capture(end).id
             except Exception as exc:
                 fault = True
@@ -291,10 +309,17 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 status = backend_status
             elif end.truncated:
                 status = "truncated"
+            elif monitored_grip and end.terminated:
+                status = "terminated"
             elif action == "gripper":
                 status = "no_steps" if steps == 0 else "commanded"
                 if steps != 0:
                     held = command
+                    if monitored_grip:
+                        settled = gripper_settled(gaps)
+                        if not settled:
+                            status = "settle_timeout"
+                            paused_cell = toolkit._cell_index
             elif reached:
                 status = "reached"
             elif steps is not None and steps >= 150:
@@ -304,16 +329,19 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
             fields = (len(transitions), started, before.id, after, action, relative, request, target, command,
                       delta, rotation, opening, steps, status, reached, residual,
                       end and end.terminated, end and end.truncated, error)
-            if adaptive:
+            if adaptive or monitored_grip:
                 if grip is not None and steps and not error:
                     held = command
                 holding = None
-                if not error and steps and backend_status not in ("blocked", "timeout"):
+                if settled:
+                    holding = estimate_holding(command, gaps[-GAP_WINDOW:])
+                elif not monitored_grip and not error and steps and backend_status not in ("blocked", "timeout"):
                     holding = estimate_holding(command, progress.gaps)
                 left = None if control_budget is None or steps is None else max(0, control_budget-count-steps)
                 t = MotionTransition(*fields, tol if action == "move" else None,
                                      speed if action == "move" else None, check,
-                                     status in ("blocked", "stalled"), holding, left)
+                                     status in ("blocked", "stalled"), holding, left, settled,
+                                     end.gripper_opening if end is not None else None)
             else:
                 t = Transition(*fields)
             transitions.append(t)

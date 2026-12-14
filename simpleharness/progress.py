@@ -9,6 +9,9 @@ WINDOW = 10
 PATIENCE = 4
 FRACTION = .05
 GAIN_CAPS = (.002, .01, .01)  # metres, pitch radians, yaw radians
+GRIP_LIMIT = 20
+GAP_WINDOW = 3
+SETTLE_SPREAD = .0005  # metres, tighter than the in-motion holding estimate
 
 
 def _errors(raw, xyz, pitch, yaw):
@@ -97,11 +100,18 @@ class WindowProgress:
         return "moving" if drifting and self.slow < 8 else "stalled"
 
 
+def stable_gap(gaps, spread=.001):
+    return (len(gaps) >= GAP_WINDOW and all(isfinite(g) and 0 <= g <= .085 for g in gaps)
+            and max(gaps) - min(gaps) <= spread)
+
+
+def gripper_settled(samples):
+    return stable_gap(samples[-GAP_WINDOW:], SETTLE_SPREAD)
+
+
 def estimate_holding(command, gaps):
     """Panda-only finger gap heuristic. A stable obstruction can also be a fixture."""
-    if len(gaps) < 3 or not all(isfinite(g) and 0 <= g <= .085 for g in gaps):
-        return None
-    if max(gaps) - min(gaps) > .001:
+    if not stable_gap(gaps):
         return None
     if command == -1:
         return False if min(gaps) >= .07 else None
@@ -110,6 +120,56 @@ def estimate_holding(command, gaps):
     if min(gaps) >= .004 and max(gaps) <= .07:
         return True
     return None
+
+
+class GripperMonitor:
+    """Run bounded single ticks inside one H2 set_gripper call and one ledger entry."""
+
+    def __init__(self, primitives):
+        original = primitives.set_gripper
+        if getattr(original, "_gap_checked", False):
+            raise ValueError("gripper monitor already installed")
+        self.samples = None
+
+        @wraps(original)
+        def monitored(driver, *, gripper=-1., steps=5):
+            if self.samples is None:
+                return original(driver, gripper=gripper, steps=steps)
+            if not driver._recording:
+                raise RuntimeError("gripper monitor requires H2 per-step recording")
+            if steps < 1:
+                raise ValueError("gripper steps must be positive")
+            for _ in range(min(steps, GRIP_LIMIT)):
+                before = driver.recorded_frame_count()
+                result = original(driver, gripper=gripper, steps=1)
+                if driver.recorded_frame_count() != before + 1:
+                    raise RuntimeError("missing gripper control tick")
+                gap = float(driver._last_obs_gripper)
+                if not isfinite(gap) or not 0 <= gap <= .085:
+                    raise RuntimeError("invalid measured gripper opening")
+                self.samples.append(gap)
+                # H2's typed receipt drops custom status and interruption fields.
+                if result.get("error") or result.get("interrupted") or result.get("status"):
+                    raise RuntimeError("gripper control interrupted")
+                if result.get("terminated") or result.get("truncated") or gripper_settled(self.samples):
+                    break
+            return dict(result, steps=len(self.samples))
+
+        monitored._gap_checked = True
+        primitives.set_gripper = monitored
+
+    def drive(self, robot, command, remaining):
+        limit = GRIP_LIMIT if remaining is None else min(GRIP_LIMIT, remaining)
+        if limit <= 0:
+            return None, []
+        self.samples = []
+        try:
+            result = robot.set_gripper(gripper=command, steps=limit)
+            if not self.samples:
+                raise RuntimeError("missing gripper feedback")
+            return result, self.samples
+        finally:
+            self.samples = None
 
 
 class ProgressMonitor:
@@ -121,7 +181,7 @@ class ProgressMonitor:
             raise ValueError("progress monitor already installed")
         self.samples = None
         self.adaptive = adaptive
-        self.gaps = deque(maxlen=3)
+        self.gaps = deque(maxlen=GAP_WINDOW)
         if adaptive:
             step = primitives._step_env
 

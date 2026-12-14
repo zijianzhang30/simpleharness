@@ -420,6 +420,106 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(len(images), 2)
         self.assertEqual(extra["interaction_memory"]["reason"], "opposite_gap_change")
 
+    def gripper_session(self, gaps, *, budget=290, stop=None, mode="M2"):
+        readings = iter(gaps)
+
+        class Servo:
+            _recording = True
+
+            def recorded_frame_count(self):
+                return h.robo.ticks
+
+            def set_gripper(driver, *, gripper, steps):
+                self.assertEqual(steps, 1)
+                h.robo.ticks += 1
+                driver._last_obs_gripper = next(readings)
+                h.robo.opening = driver._last_obs_gripper
+                if stop in ("terminated", "truncated"):
+                    setattr(h.robo, stop, True)
+                return {stop: True} if stop else {}
+
+        h, r, _ = self.session(mode, control_budget=budget, libero_tools=NS(LiberoPrimitives=Servo))
+        servo = Servo()
+
+        def call(**kwargs):
+            h.robo.calls.append(("jaw", kwargs["gripper"]))
+            try:
+                servo.set_gripper(**kwargs)
+                return NS()  # The H2 typed receipt omits extra fields.
+            finally:
+                h.robo.step += 1
+
+        h.robo.set_gripper = call
+        return h, r
+
+    def test_gripper_waits_for_measured_contact_in_one_action(self):
+        h, r = self.gripper_session([.077, .073, .067, .061, .053, .046, .038, .030, .023,
+                                      .02145, .02145, .02144], mode="M1")
+        t = r.gripper(1)
+        self.assertEqual((t.status, t.steps, t.control_steps_left), ("commanded", 12, 278))
+        self.assertTrue(t.settled and t.holding)
+        self.assertEqual(t.opening_m, .02144)
+        self.assertEqual(len(h.robo.images), 2)
+        self.assertEqual(len(h._globals["memory"].search()), 1)
+        r.move(delta=[.06, 0, 0])
+        self.assertEqual(h.robo.calls, [("jaw", 1), ("move", 1)])
+
+    def test_stationary_gripper_empty_and_ambiguous(self):
+        h, r = self.gripper_session([.00320, .00267, .00238, .00221] + [.0035]*3 + [.078]*3)
+        close = r.gripper(1)
+        self.assertEqual(close.steps, 4)
+        self.assertIs(close.holding, False)
+        uncertain = r.gripper(1)
+        self.assertTrue(uncertain.settled)
+        self.assertIsNone(uncertain.holding)
+        opened = r.gripper(-1)
+        self.assertIs(opened.holding, False)
+        self.assertEqual((opened.steps, h.robo.ticks), (3, 10))
+
+    def test_gripper_timeout_pauses_cell_and_supplies_evidence(self):
+        h, r = self.gripper_session([.020, .022]*10)
+        t = r.gripper(1)
+        self.assertEqual((t.status, t.steps), ("settle_timeout", 20))
+        self.assertFalse(t.settled)
+        self.assertIsNone(t.holding)
+        with self.assertRaisesRegex(RuntimeError, "motion paused"):
+            r.move(delta=[0., .05, 0.])
+        self.assertEqual(r.observe().id, t.after)
+        extra, images = h._feedback(None, {})
+        packet = extra["interaction_memory"]
+        self.assertEqual(packet["reason"], "gripper_settle_timeout")
+        self.assertTrue(packet["motion_paused_until_next_cell"])
+        self.assertEqual(packet["control_steps_left"], 270)
+        self.assertEqual(packet["history"][0]["opening_m"], .022)
+        self.assertEqual(len(images), 2)
+        r.move(delta=[.01, 0., 0.])
+        self.assertEqual(h.robo.calls, [("jaw", 1), ("move", 1)])
+
+    def test_gripper_honors_remaining_budget_and_stops_on_episode_end(self):
+        h, r = self.gripper_session([.07, .06], budget=2)
+        t = r.gripper(1)
+        self.assertEqual((t.steps, t.control_steps_left, t.status), (2, 0, "settle_timeout"))
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+        self.assertEqual(r.gripper(-1).status, "no_steps")
+        self.assertEqual(h.robo.calls, [("jaw", 1)])
+        for stop in ("terminated", "truncated"):
+            h, r = self.gripper_session([.07], stop=stop)
+            t = r.gripper(1)
+            self.assertEqual((t.status, t.steps), (stop, 1))
+            self.assertFalse(t.settled)
+            self.assertIsNone(t.holding)
+            self.assertEqual(h._feedback(None, {}), ({}, []))
+
+    def test_gripper_fault_disables_motion(self):
+        for gap, stop in [(.09, None), (.07, "interrupted")]:
+            h, r = self.gripper_session([gap], stop=stop)
+            with self.assertRaises(RuntimeError):
+                r.gripper(1)
+            self.assertEqual(h._globals["memory"].read().status, "error")
+            with self.assertRaisesRegex(RuntimeError, "motion disabled"):
+                r.gripper(-1)
+            self.assertEqual(h.robo.ticks, 1)
+
     def test_control_horizon_suppresses_pending_feedback(self):
         h, r, receipts = self.session("M2", control_budget=150)
         self.stall(h)

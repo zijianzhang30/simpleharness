@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .progress import ProgressMonitor
+from .progress import GRIP_LIMIT, GripperMonitor, ProgressMonitor
 from .panda import PandaReach
 from .rgb import bind_rgb
 from .retrieval import Retrieval
@@ -55,7 +55,7 @@ def install_recorder(libero_tools):
 
 
 def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
-                libero_tools=None, position_tol=None, adaptive_motion=False):
+                libero_tools=None, position_tol=None, adaptive_motion=False, settle_gripper=True):
     progress = None
     if adaptive_motion and (memory_mode != "M3" or joint_positions is None):
         raise ValueError("adaptive motion requires M3 and joint readings")
@@ -63,12 +63,18 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
         if libero_tools is None:
             raise ValueError("M3 requires the LIBERO tools module before host boot")
         progress = ProgressMonitor(libero_tools.LiberoPrimitives, adaptive=adaptive_motion)
+    gripper_monitor = None
+    if settle_gripper and libero_tools is not None and hasattr(libero_tools.LiberoPrimitives, "set_gripper"):
+        gripper_monitor = GripperMonitor(libero_tools.LiberoPrimitives)
 
     class RGBToolkit(base):
         def __init__(self, *args, initial_gripper=-1, **kwargs):
             super().__init__(*args, **kwargs)
 
             def record(event):
+                # A stall may precede the first gripper action in the replay prefix.
+                if event["event"] == "frame" and event["id"] == 0:
+                    event["settle_gripper"] = gripper_monitor is not None
                 with Path(trace_path).open("a", encoding="utf-8") as stream:
                     stream.write(json.dumps(event | {"cell": self._cell_index}, allow_nan=False) + "\n")
 
@@ -77,7 +83,8 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
                      joint_positions=joint_positions, on_transition=self._retrieval.observe,
                      preflight=PandaReach() if adaptive_motion else None, control_budget=control_budget,
-                     initial_gripper=initial_gripper, progress=progress, position_tol=position_tol)
+                     initial_gripper=initial_gripper, progress=progress, position_tol=position_tol,
+                     gripper_monitor=gripper_monitor)
 
         def _feedback(self, before, extra):
             # H2 can report a controller error at the horizon before setting truncated.
@@ -89,7 +96,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                     self._retrieval.pending = None
             evidence = self._retrieval.flush(self._displayed, self._record_rgb)
             if evidence:
-                if evidence["reason"] == "stalled":
+                if evidence["reason"] in ("stalled", "gripper_settle_timeout"):
                     evidence["motion_paused_until_next_cell"] = True
                     if control_budget is not None and used is not None:
                         evidence["control_steps_left"] = control_budget - used
@@ -111,10 +118,15 @@ LOOP_HINT = ("When useful, write a short bounded feedback loop inside a Python C
              "outcome of each move and adjust or stop before returning control.\n")
 
 
-def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False, adaptive_motion=False):
+def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False, adaptive_motion=False,
+           settle_gripper=True):
     precision = (f"Absolute position tolerance is {position_tol:g} m. For delta use 20% of travel, bounded to 0.002..{position_tol:g} m. "
                  "Angle tolerance is 0.05 rad." if adaptive_motion else
                  f"H2 servo tolerances are {position_tol:g} m and 0.05 rad.")
+    grip_help = (f"Stationary gripper commands wait up to {GRIP_LIMIT} control steps for a stable gap. "
+                 "Inspect settled, opening_m, holding (possible obstruction, False for likely empty, "
+                 "None if uncertain) and control_steps_left. After settle_timeout, review feedback "
+                 "before moving in a new Cell.\n" if settle_gripper else "")
     text = f"""Task: {task}
 Control the simulated Panda through persistent Python cells. You have wrist RGB and measured robot state.
 The initial image is high resolution. Subsequent frames use a 256x256 raster. You choose which to display.
@@ -130,7 +142,7 @@ Use small safe motions within workspace, at most 0.30 m planar travel per comman
 Both actions automatically save before and after frames and return a transition with their IDs, status,
 steps, actual_delta (world xyz), actual_rotation (xyzw), opening_delta, reached, error_m, terminated and
 truncated. A gripper command alone does not establish grasp success.
-memory.read(i=-1) returns a transition. memory.read(frame=id) returns a saved observation.
+{grip_help}memory.read(i=-1) returns a transition. memory.read(frame=id) returns a saved observation.
 memory.search(frame=None, action=None, since=None, until=None) filters transitions by endpoint ID,
 action ('move' or 'gripper') and episode seconds. Use memory.model_state as your own writable dict.
 look(id) or look([id1,id2], crop=(top,left,bottom,right), zoom=2, marks=[(row,col)]) displays saved RGB.

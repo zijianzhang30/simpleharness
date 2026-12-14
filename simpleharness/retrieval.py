@@ -29,7 +29,7 @@ def _select(history, frames):
         if t.status in {"not_reached", "step_limit", "blocked", "timeout"}:
             return t.status, (t,)
     elif t.action == "gripper":
-        if t.status in {"blocked", "timeout", "no_steps", "error"}:
+        if t.status in {"blocked", "timeout", "settle_timeout", "no_steps", "error"}:
             return "gripper_" + t.status, (t,)
         if t.opening_delta is not None:
             # A gap change contrary to the command. Contact alone is ambiguous.
@@ -49,6 +49,8 @@ def _summary(t, frames):
     else:
         row.update(command=t.gripper_command, opening_before_m=state.gripper_opening,
                    opening_delta_m=t.opening_delta)
+        if getattr(t, "settled", None) is not None:
+            row.update(settled=t.settled, opening_m=t.opening_m, holding=t.holding)
     return row
 
 

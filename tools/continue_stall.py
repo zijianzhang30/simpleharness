@@ -50,7 +50,7 @@ def install_handoff(play, tools, joints, source, out, transition, mode, budget, 
     reader = HistoryReader(case) if mode == "C" else None
     trace = out / "events.jsonl"
     base = toolkit_for(play.ArmToolkit, trace, joint_positions=joints, memory_mode="M3",
-                       control_budget=budget, libero_tools=tools)
+                       control_budget=budget, libero_tools=tools, settle_gripper=case.settle_gripper)
     saved = {}
 
     class Branch(base):
@@ -89,8 +89,9 @@ def install_handoff(play, tools, joints, source, out, transition, mode, budget, 
             target.write_bytes(rgb)
             card.images[f"input{i}"] = str(target)
         task = prompt(card.task_language, steps=saved["remaining_steps"], turns=saved["remaining_calls"],
-                      seconds=seconds).replace("The initial image is high resolution. Subsequent frames use a 256x256 raster.",
-                                               "All wrist images use a 256x256 raster.")
+                      seconds=seconds, settle_gripper=case.settle_gripper)
+        task = task.replace("The initial image is high resolution. Subsequent frames use a 256x256 raster.",
+                            "All wrist images use a 256x256 raster.")
         return (task + "\nContinue the episode from the supplied wrist observation after a slow move "
                 "stopped early. The budget above is what remains. The Cell namespace and memory start "
                 "fresh here. The gripper retains its last command. Input images follow the array order. "

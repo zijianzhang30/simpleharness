@@ -19,7 +19,7 @@ def main():
     parser.add_argument("--cuda-device", type=int)
     parser.add_argument("--max-episode-steps", type=int, default=520)
     parser.add_argument("--reset-steps-used", type=int, default=0,
-                        help="steps already consumed by host settling, for prompt and feedback accounting only")
+                        help="host settling cost deducted from the prompt, feedback and gripper step budgets")
     parser.add_argument("--turns", type=int, default=40)
     parser.add_argument("--seconds", type=int, default=900)
     parser.add_argument("--model", default="gpt-6.2-sol")
