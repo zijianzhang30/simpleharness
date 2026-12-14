@@ -23,9 +23,12 @@ def disable_depth(env_server):
     env_server.build_env_cfg = rgb_config
 
 
-def install_recorder(libero_tools):
+def install_recorder(libero_tools, *, dual_rgb=False):
     """Install before host.boot() in an isolated episode. Keep the native step ledger."""
     joints = {}
+    cameras = {"wrist": "robot0_eye_in_hand"}
+    if dual_rgb:
+        cameras["agentview"] = "agentview"
 
     def dump_state(primitives, env_state, log=None):
         env = primitives.env
@@ -42,11 +45,12 @@ def install_recorder(libero_tools):
                                    command=log.get("command"), result=log.get("result"),
                                    elapsed_s=log.get("elapsed_s"),
                                    extras={"task_language": env.get_task_language()}) as step:
-            rgb = np.asarray(raw["robot0_eye_in_hand_image"])[::-1]
-            env_state.save("wrist.png", rgb, step=step)
-            if step == 0:
-                high = env.render_camera(camera_name="robot0_eye_in_hand", height=1024, width=1024, depth=False)
-                env_state.save("wrist_high.png", np.asarray(high)[::-1], step=step)
+            for name, sensor in cameras.items():
+                rgb = np.asarray(raw[sensor + "_image"])
+                env_state.save(name + ".png", rgb[::-1], step=step)
+                if step == 0:
+                    high = env.render_camera(camera_name=sensor, height=1024, width=1024, depth=False)
+                    env_state.save(name + "_high.png", np.asarray(high)[::-1], step=step)
             joints[step] = state.get("robot0_joint_pos")
         return env_state.get(step)
 
@@ -56,9 +60,12 @@ def install_recorder(libero_tools):
 
 def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
                 libero_tools=None, position_tol=None, adaptive_motion=False, settle_gripper=True,
-                describe_body=False, trajectory_motion=False):
+                describe_body=False, trajectory_motion=False, dual_rgb=False, segment_cells=False):
     if trajectory_motion and not adaptive_motion:
         raise ValueError("trajectory motion requires adaptive motion")
+    if segment_cells and not (adaptive_motion and settle_gripper and libero_tools is not None
+                              and hasattr(libero_tools.LiberoPrimitives, "set_gripper")):
+        raise ValueError("segmented Cells require adaptive motion and monitored gripper feedback")
     progress = None
     if adaptive_motion and (memory_mode != "M3" or joint_positions is None):
         raise ValueError("adaptive motion requires M3 and joint readings")
@@ -84,13 +91,28 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
 
             self._retrieval = Retrieval(memory_mode)
             self._record_rgb = record
+            self._segment = []
+
+            def receive(history, frames):
+                self._retrieval.observe(history, frames)
+                if segment_cells:
+                    t = history[-1]
+                    self._segment.append(dict(id=t.id, action=t.action, status=t.status, steps=t.steps,
+                                              ok=t.ok, holding=t.holding, after=t.after))
+
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
-                     joint_positions=joint_positions, on_transition=self._retrieval.observe,
+                     joint_positions=joint_positions, on_transition=receive,
+                     dual_rgb=dual_rgb, segment_cells=segment_cells,
                      preflight=PandaReach() if adaptive_motion else None, control_budget=control_budget,
                      initial_gripper=initial_gripper, progress=progress, position_tol=position_tol,
                      gripper_monitor=gripper_monitor, state_type=PandaState if describe_body else RobotState)
 
         def _feedback(self, before, extra):
+            if self._segment:
+                actions, self._segment = self._segment, []
+                segment = dict(actions=actions, paused=not actions[-1]["ok"])
+                self._record_rgb(dict(event="segment", **segment))
+                extra = {"segment": segment, **extra}
             # H2 can report a controller error at the horizon before setting truncated.
             used = None
             if control_budget is not None and self._retrieval.pending is not None:
@@ -113,6 +135,8 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                 if spec["name"] == "python":
                     spec["description"] = ("Persistent Python Cell with robo, memory, look and np. "
                                            "Print or return feedback explicitly. Use look to select images.")
+                    if segment_cells:
+                        spec["description"] += " Group compatible actions in one Cell. Continue only if t.ok."
             return specs
 
     return RGBToolkit
@@ -121,9 +145,30 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
 LOOP_HINT = ("When useful, write a short bounded feedback loop inside a Python Cell to check the actual "
              "outcome of each move and adjust or stop before returning control.\n")
 
+SEGMENT_HINT = """
+Write each Cell as a short action segment. When the next targets are already clear, execute 2-4
+compatible moves or gripper actions together. Combine translation and rotation when the path is clear.
+Check each transition before continuing, e.g. t = robo.move(pose=p1) then
+if t.ok: t = robo.move(pose=p2)
+t.ok requires a reached move or settled gripper (holding=True for a stationary close), a live episode
+and remaining steps. False pauses further motion in this Cell. Check holding separately when carrying,
+including during moves with grip. Stop earlier if uncertain, clearance changes, or you need visual feedback.
+The Cell returns a compact segment receipt. Select images with look at decision points. You only see
+them after the Cell returns. Avoid extra stops to re-observe a known view."""
+
 
 def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False, adaptive_motion=False,
-           settle_gripper=True, describe_body=False):
+           settle_gripper=True, describe_body=False, dual_rgb=False, segment_cells=False):
+    if segment_cells and not (adaptive_motion and settle_gripper):
+        raise ValueError("segmented Cells require adaptive motion and monitored gripper feedback")
+    views = ("Initial high resolution images in order: agentview (fixed global RGB), wrist (hand RGB). "
+             "Use the global view to plan travel and the wrist view for local alignment."
+             if dual_rgb else "The initial image is high resolution.")
+    inputs = "agentview and wrist RGB" if dual_rgb else "wrist RGB"
+    camera_help = ('robo.observe("agentview") uses the fixed camera. Each saved step has both views. '
+                   'Transition before/after IDs refer to wrist frames. '
+                   'Use memory.read(frame=t.after, camera="agentview") for the paired global frame.\n'
+                   if dual_rgb else "")
     precision = (f"Absolute position tolerance is {position_tol:g} m. For delta use 20% of travel, bounded to 0.002..{position_tol:g} m. "
                  "Angle tolerance is 0.05 rad." if adaptive_motion else
                  f"H2 servo tolerances are {position_tol:g} m and 0.05 rad.")
@@ -132,14 +177,14 @@ def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=Fal
                  "None if uncertain) and control_steps_left. After settle_timeout, review feedback "
                  "before moving in a new Cell.\n" if settle_gripper else "")
     text = f"""Task: {task}
-Control the simulated Panda through persistent Python cells. You have wrist RGB and measured robot state.
-The initial image is high resolution. Subsequent frames use a 256x256 raster. You choose which to display.
+Control the simulated Panda through persistent Python cells. You have {inputs} and measured robot state.
+{views} Subsequent frames use a 256x256 raster. You choose which to display.
 Use only the documented API, NumPy and local computations. No camera parameters, external perception,
 object states, files or simulator internals. Variables and functions persist for this episode.
 robo.state() gives step, eef_pos (world xyz metres, +z up), eef_quat (xyzw), eef_pitch (0 down),
 eef_yaw, joint_pos if available, gripper_qpos, gripper_opening (metres), terminated and truncated.
 {body_description() if describe_body else ""}f = robo.observe("wrist") returns an object with f.id, f.time_s, f.rgb and f.state. It does not display the image.
-robo.move(pose=[x,y,z]) or robo.move(delta=[dx,dy,dz]) moves in world axes, holding the gripper command.
+{camera_help}robo.move(pose=[x,y,z]) or robo.move(delta=[dx,dy,dz]) moves in world axes, holding the gripper command.
 Optionally append pitch and yaw in radians, absolute for pose and increments for delta.
 Use small safe motions within workspace, at most 0.30 m planar travel per command. Check feedback.
 {precision} robo.gripper(+1) closes, robo.gripper(-1) opens.
@@ -161,4 +206,6 @@ Motion feedback includes tolerance_m, control_steps_left, blocked (low progress,
 holding (finger gap suggests an obstruction, False for likely empty, None if uncertain). Verify with RGB.
 Preflight status unreachable or ik_unverified means zero motion. IK does not check clearance.
 After stalled, review feedback and use another Cell for motion."""
+    if segment_cells:
+        text += SEGMENT_HINT
     return text + ("\n" + LOOP_HINT if encourage_loop else "")

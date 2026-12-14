@@ -1,6 +1,6 @@
 # SimpleHarness
 
-SimpleHarness runs persistent Python cells on an existing H2 robot host. The interaction mode gives the model one wrist RGB stream and measured robot state. It records each action and its outcome automatically. A separate calibrated mode remains available for earlier experiments.
+SimpleHarness runs persistent Python cells on an existing H2 robot host. The interaction mode gives the model wrist RGB, optional fixed-camera RGB and measured robot state. It records each action and its outcome automatically. A separate calibrated mode remains available for earlier experiments.
 
 ## Interaction mode on LIBERO-PRO
 
@@ -12,6 +12,35 @@ python -m tools.run_rgb results/episode --suite libero_10_task --task 8 --seed 4
 ```
 
 The first command checks the simulator, initial wrist image and joint readout without a model call. The second runs one episode. The default horizon is 520 simulator steps including reset settling. Match the host reset settings before comparing layouts. The development pilot used 10 settling steps. A standard installation may use a different count.
+
+### Two RGB views and guarded action segments
+
+Use this profile for a fresh Panda episode with both cameras and feedback between actions. It keeps the four robot calls. The example has 290 control steps after the host's 10 settling steps. For a separate 500-step diagnostic use `--max-episode-steps 510` on that host.
+
+```sh
+python -m tools.run_rgb results/dual --suite libero_goal_swap --task 3 --seed 7 \
+  --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --trajectory-motion \
+  --body-description --dual-rgb --segment-cells
+```
+
+The two new switches are independent. Omit both for the previous wrist-only behavior. Planar experiments and archived stall continuations keep their original inputs.
+
+* `--dual-rgb` sends initial high-resolution RGB in the order **agentview, wrist**. Every subsequent recorded endpoint has two 256 × 256 frames with distinct IDs, the same state and the same timestamp. Both are saved even if the model displays neither. Wrist IDs remain the transition endpoints. `memory.search(frame=id)` accepts either view. M3 still shows wrist evidence on a stall. No depth, intrinsics, extrinsics or object labels enter this interface.
+* `--segment-cells` enables adaptive motion in M3 and prompts the model to group compatible actions. The model chooses the actions and where to inspect images. The runtime records each action, returns a compact `segment` summary and pauses further commands in that Cell when `t.ok` is false. Reads remain available. A controller fault can disable motion for the episode. The suggested group size of two to four is guidance. Every physics step still counts.
+* `t.ok` is a local continuation check. Motion requires a reached target. A stationary gripper command requires a settled gap, and closing additionally requires `holding is True`. Episode end, an error or no remaining steps stops continuation. While carrying, inspect `holding` separately, including for `move(grip=...)`. A gap can reflect contact with a fixture. Check the image whenever a new decision depends on object motion. Only the environment judges task success.
+
+In a Cell with previously chosen, clear waypoints `p1` and `p2`:
+
+```python
+t = robo.move(pose=p1)
+if t.ok:
+    t = robo.move(pose=p2)
+if t.after is not None:
+    scene = memory.read(frame=t.after, camera="agentview")
+    look([scene.id, t.after])  # Same instant, fixed view first. Shown after this Cell.
+```
+
+For an embedded H2 host pass `dual_rgb=True` to `install_recorder`, `toolkit_for` and `prompt`. Pass `segment_cells=True, adaptive_motion=True` to both `toolkit_for` and `prompt` with the M3 toolkit and monitored gripper. The launcher verifies initial image order. The simulation example supplies no task-specific motion sequence.
 
 ### Paired XY alignment
 
@@ -68,7 +97,7 @@ Fresh LIBERO RGB episodes in M1, M2 and M3 use the measured Panda finger gap for
 * If the gap keeps changing until the step cap, `settle_timeout` pauses motion for the rest of the Cell. M2 and M3 return paired observations when budget remains. With zero steps left, a fresh gripper request returns `no_steps` and leaves the last command unchanged.
 * The first recorded frame identifies the gripper profile for stall replay. Older archives keep their original fixed-duration grip. Bare `bind_rgb` integrations retain the host's own gripper behavior.
 
-The policy receives wrist RGB and robot state without depth, camera intrinsics or a camera-to-robot transform. Physical deployment still requires a consistent end-effector frame, measured finger width, robot-specific motion limits and stop handling. Validate timing and gap thresholds on the target controller.
+The policy receives RGB and robot state without depth, camera intrinsics or a camera-to-robot transform. Physical deployment still requires a consistent end-effector frame, measured finger width, robot-specific motion limits and stop handling. Validate timing and gap thresholds on the target controller.
 
 ### Optional Panda body description
 
@@ -191,7 +220,7 @@ The runner replays numeric requests through the simulator, checking the measured
 
 | Call | Result |
 | --- | --- |
-| `f = robo.observe("wrist")` | Frame with `f.id`, `f.rgb`, `f.time_s` and `f.state`, without displaying it |
+| `f = robo.observe("wrist")` or `robo.observe("agentview")` with dual RGB | Frame with `f.id`, `f.camera`, `f.rgb`, `f.time_s` and `f.state`, without displaying it |
 | `robo.state()` | Current recorded end-effector pose, arm joints when available, finger positions, opening and episode flags |
 | `robo.move(pose=[x,y,z])` or `robo.move(delta=[dx,dy,dz])` | Absolute target or offset from the measured pose, in world metres. Append pitch and yaw in radians for orientation control |
 | `robo.gripper(1)` or `robo.gripper(-1)` | Independent close or open command. Later moves hold the last issued command |
@@ -214,9 +243,9 @@ H2 checks planar travel and handles the servo. The binding checks finite targets
 
 ### Host integration
 
-* For an existing cells host, call `bind_rgb(self)` once after initialization with the reset gripper command (open by default). The binding reads only wrist RGB and proprioception. It inherits the host's persistent variables, Python restrictions, turn and episode budgets, and context management. A fresh toolkit and workspace isolate each episode. Use `memory.model_state` for model-written estimates and task progress.
+* For an existing cells host, call `bind_rgb(self)` once after initialization with the reset gripper command (open by default). The binding reads wrist RGB and proprioception by default. It inherits the host's persistent variables, Python restrictions, turn and episode budgets, and context management. A fresh toolkit and workspace isolate each episode. Use `memory.model_state` for model-written estimates and task progress.
 * To disable depth rendering and world-map generation at source, the launcher calls `libero_rgb.disable_depth` in the environment server and `install_recorder` before host boot. These hooks target the H2 RPent interfaces and run in separate, single-episode processes. The recorder rejects unexpected depth buffers. Only the simulator service starts.
-* `libero_rgb.toolkit_for` records frames, actions and memory access in `events.jsonl`. Join frame state steps to `wrist.png/NN.png`. The prompt uses one 1024-pixel wrist image. Cell observations are 256-pixel wrist images, shown on demand. Native execution data remains in `calls.jsonl` and `result.json`. The host's evaluation video is separate from policy input.
+* `libero_rgb.toolkit_for` records frames, actions and memory access in `events.jsonl`. Join frame state steps to `wrist.png/NN.png` or `agentview.png/NN.png` by camera. Each enabled camera supplies a 1024-pixel initial image. Cell observations use 256-pixel images, shown on demand. Native execution data remains in `calls.jsonl` and `result.json`. The host's evaluation video is separate from policy input.
 * This mode targets the LIBERO Panda controller. Hardware-specific workspace limits, fault handling and validation remain the responsibility of a real robot adapter.
 
 ## Calibrated H2 integration

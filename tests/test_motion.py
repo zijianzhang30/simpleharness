@@ -93,7 +93,7 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(list(check.gaps), [.024]*3)
         self.assertEqual(driver.move_pose((.03, 0, 0), max_steps=13), {"steps_used": 13})
 
-    def session(self):
+    def session(self, *, segment=False):
         progress = NS(adaptive=True, gaps=[], consume=lambda: dict(status=None, checks=[]))
         s = NS(step=0, joint_pos=None, eef_pos=(0, 0, 1), eef_quat=(1, 0, 0, 0),
                eef_pitch=0, eef_yaw=0, gripper_opening=.08, gripper_qpos=(.04, -.04),
@@ -112,7 +112,7 @@ class MotionTests(unittest.TestCase):
         raw = NS(state=lambda: s, image=lambda *a, **k: np.zeros((3, 3, 3), np.uint8),
                  move_pose=move)
         host = NS(_globals={}, _cell_index=1, robo=raw)
-        memory = bind_rgb(host, control_steps=lambda: 5*s.step, control_budget=290,
+        memory = bind_rgb(host, control_steps=lambda: 5*s.step, control_budget=290, segment_cells=segment,
                           progress=progress, preflight=lambda s, goal, tol:
                           "verified" if goal[2] < 2 else "unreachable")
         return host._globals['robo'], memory, commands, progress, host
@@ -131,6 +131,19 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(memory.read().tolerance_m, .012)
         self.assertEqual(robot.move(pose=[.12, 0, 1]).tolerance_m, .012)
         self.assertEqual(robot.move(delta=[.005, 0, 0]).tolerance_m, .002)
+
+    def test_segment_chains_only_confirmed_moves(self):
+        robot, memory, cmds, _, host = self.session(segment=True)
+        for target in ([.01, 0, 1], [.02, 0, 1], [0, 0, 3], [.03, 0, 1]):
+            if not robot.move(pose=target).ok:
+                break
+        self.assertEqual(len(cmds), 2)
+        self.assertEqual([t.status for t in memory.search()], ["reached", "reached", "unreachable"])
+        with self.assertRaisesRegex(RuntimeError, "paused"):
+            robot.move(delta=[.01, 0, 0])
+        self.assertEqual(len(cmds), 2)
+        host._cell_index += 1
+        self.assertTrue(robot.move(delta=[.01, 0, 0]).ok)
 
     def test_rejection_no_motion_and_stall_guard(self):
         robot, memory, cmds, progress, host = self.session()

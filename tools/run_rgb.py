@@ -1,4 +1,4 @@
-"""One wrist RGB episode on the H2 PyRUA-Lean / RPent LIBERO host."""
+"""One RGB episode on the H2 PyRUA-Lean / RPent LIBERO host."""
 
 import argparse
 import json
@@ -28,6 +28,10 @@ def main():
                         help="enable Panda endpoint checks, fine motion and faster stall feedback in M3")
     parser.add_argument("--trajectory-motion", action="store_true",
                         help="use synchronized Panda trajectory tracking in M3 (includes adaptive motion)")
+    parser.add_argument("--dual-rgb", action="store_true",
+                        help="provide paired global agentview and wrist RGB without depth or calibration")
+    parser.add_argument("--segment-cells", action="store_true",
+                        help="encourage guarded multi-action Cells and stop on failed checks (adaptive M3)")
     parser.add_argument("--body-description", action="store_true",
                         help="describe Panda geometry and report live approach and jaw axes in RGB state")
     parser.add_argument("--encourage-loop", action="store_true",
@@ -40,7 +44,9 @@ def main():
                         help="replay to an archived M3 stall, then continue with view A, B or C")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
-    if args.trajectory_motion:
+    if args.dual_rgb and (args.planar or args.from_stall):
+        parser.error("--dual-rgb requires a fresh RGB episode")
+    if args.trajectory_motion or args.segment_cells:
         args.adaptive_motion = True
     if args.body_description and (args.planar or args.from_stall):
         parser.error("--body-description requires a fresh RGB episode")
@@ -84,16 +90,18 @@ def main():
         return spawn(**kwargs)
 
     def build_prompt(arm, card, **kwargs):
-        if set(card.images) != {"wrist"}:
-            raise RuntimeError("expected one initial wrist image")
+        expected = ["agentview", "wrist"] if args.dual_rgb else ["wrist"]
+        if list(card.images) != expected:
+            raise RuntimeError(f"expected initial RGB cameras in order {expected}")
         return prompt(card.task_language, steps=budget, turns=args.turns, seconds=args.seconds,
                       encourage_loop=args.encourage_loop, adaptive_motion=args.adaptive_motion,
-                      describe_body=args.body_description)
+                      describe_body=args.body_description, dual_rgb=args.dual_rgb,
+                      segment_cells=args.segment_cells)
 
     # One fresh process and workspace per episode. Install hooks before tool registration.
     args.output.mkdir(parents=True, exist_ok=False)
     robot_spec.ProcessDaemon = daemon
-    joints = install_recorder(tools)
+    joints = install_recorder(tools, dual_rgb=args.dual_rgb)
     if args.planar:
         install_planar(play, tools, joints, args.output, cell.seed, args.planar, args.turns, args.seconds)
     elif args.from_stall:
@@ -104,6 +112,7 @@ def main():
         play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl",
                                       joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget,
                                       libero_tools=tools, adaptive_motion=args.adaptive_motion,
+                                      dual_rgb=args.dual_rgb, segment_cells=args.segment_cells,
                                       describe_body=args.body_description, trajectory_motion=args.trajectory_motion)
         play.build_prompt = build_prompt
     if args.boot_only:

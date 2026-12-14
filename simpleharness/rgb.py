@@ -1,4 +1,4 @@
-"""Episode-local interaction history for the wrist RGB H2 Cell mode."""
+"""Episode-local interaction history for H2 RGB Cells."""
 
 from dataclasses import asdict, dataclass, field, replace
 from math import atan2, cos, dist, isfinite, sin
@@ -55,6 +55,17 @@ class Transition:
     terminated: bool | None
     truncated: bool | None
     error: str | None
+
+    @property
+    def ok(self):
+        """Local continuation gate, never a task score or proof of a grasp."""
+        if (self.terminated or self.truncated or self.error or self.after is None
+                or getattr(self, "control_steps_left", None) == 0):
+            return False
+        if self.action == "move":
+            return self.status == "reached" and bool(self.reached)
+        return (self.status == "commanded" and getattr(self, "settled", None) is True
+                and (self.gripper_command == -1 or getattr(self, "holding", None) is True))
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +124,7 @@ def _view(rgb, crop, zoom, marks):
 
 def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
              on_transition=None, progress=None, position_tol=None, preflight=None, control_budget=None,
-             gripper_monitor=None, state_type=RobotState):
+             gripper_monitor=None, state_type=RobotState, dual_rgb=False, segment_cells=False):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
@@ -133,6 +144,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         raise ValueError("gripper monitoring requires a step counter")
     start = monotonic()
     frames, by_step, transitions = {}, {}, []
+    cameras = ("wrist", "agentview") if dual_rgb else ("wrist",)
     held = int(initial_gripper)
     fault = False
     paused_cell = None
@@ -153,30 +165,35 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                           None if joints is None else _vector(joints, range(1, 33)),
                           _vector(s.gripper_qpos, (2,)), gap, bool(s.terminated), bool(s.truncated))
 
-    def capture(s):
+    def capture(s, camera="wrist"):
+        if camera not in cameras:
+            raise ValueError(f"available RGB cameras: {', '.join(cameras)}")
         if s.step in by_step:
-            frame = by_step[s.step]
+            frame = by_step[s.step][camera]
             if frame.state != s:
                 raise RuntimeError("backend reused a recorded step with a different state")
             return frame
-        image = np.asarray(robot.image("wrist", resolution="low", step=s.step))
-        if image.ndim != 3 or image.shape[2] != 3 or not image.size or image.dtype != np.uint8:
-            raise ValueError("expected uint8 wrist RGB")
-        # Immutable buffer. Changing a view's write flag cannot alter the archive.
-        rgb = np.frombuffer(image.tobytes(), dtype=np.uint8).reshape(image.shape)
-        f = Observation(len(frames), "wrist", monotonic() - start, s, rgb)
-        frames[f.id] = by_step[s.step] = f
-        note("frame", id=f.id, time_s=f.time_s, camera=f.camera, state=asdict(s))
-        return f
+        # Stage both views before publishing either one. Endpoints keep wrist IDs.
+        group = {}
+        stamp = monotonic() - start
+        for name in cameras:
+            image = np.asarray(robot.image(name, resolution="low", step=s.step))
+            if image.ndim != 3 or image.shape[2] != 3 or not image.size or image.dtype != np.uint8:
+                raise ValueError(f"expected uint8 {name} RGB")
+            rgb = np.frombuffer(image.tobytes(), dtype=np.uint8).reshape(image.shape)
+            group[name] = Observation(len(frames) + len(group), name, stamp, s, rgb)
+        by_step[s.step] = group
+        for f in group.values():
+            frames[f.id] = f
+            note("frame", id=f.id, time_s=f.time_s, camera=f.camera, state=asdict(s))
+        return group[camera]
 
     def snapshot(frame):
         # Isolate mutable ndarray metadata (shape, strides) as well as its bytes.
         return replace(frame, rgb=frame.rgb.view())
 
     def observe(camera="wrist"):
-        if camera != "wrist":
-            raise ValueError("only wrist RGB is available")
-        frame = capture(state())
+        frame = capture(state(), camera)
         note("observe", frame=frame.id)
         return snapshot(frame)
 
@@ -191,18 +208,25 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
             toolkit._display(view)
         note("look", frames=ids, latest=len(frames) - 1)
 
-    def read(i=-1, *, frame=None):
+    def read(i=-1, *, frame=None, camera=None):
         if frame is not None:
             if i != -1:
                 raise ValueError("select a transition or a frame")
-            item = snapshot(frames[index(frame)])
+            saved = frames[index(frame)]
+            item = snapshot(saved if camera is None else capture(saved.state, camera))
             note("read", frame=item.id, latest=len(frames) - 1)
+        elif camera is not None:
+            raise ValueError("camera requires a frame ID")
         else:
             item = transitions[index(i)]
             note("read", transition=item.id)
         return item
 
     def search(*, frame=None, action=None, since=None, until=None):
+        if dual_rgb and frame is not None:
+            saved = frames.get(index(frame))
+            if saved is not None:
+                frame = by_step[saved.state.step]["wrist"].id
         result = tuple(t for t in transitions
                        if (frame is None or frame in (t.before, t.after))
                        and (action is None or t.action == action)
@@ -356,6 +380,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
             else:
                 t = Transition(*fields)
             transitions.append(t)
+            if segment_cells and not t.ok:
+                paused_cell = toolkit._cell_index
             note("transition", **asdict(t))
             if on_transition is not None:
                 on_transition(transitions, frames)

@@ -156,6 +156,67 @@ class RGBTests(unittest.TestCase):
         self.assertEqual(base, prompt(**kwargs, encourage_loop=False))
         self.assertEqual(base + "\n" + LOOP_HINT, prompt(**kwargs, encourage_loop=True))
 
+    def test_dual_frames_are_time_aligned_and_searchable_from_either_camera(self):
+        host = Host()
+        old = host.robo.image
+        host.robo.image = lambda camera, **kw: old(camera, **kw) + (70 if camera == "agentview" else 0)
+        m = bind_rgb(host, dual_rgb=True)
+        r = host._globals["robo"]
+        self.assertEqual(set(vars(r)), {"observe", "state", "move", "gripper"})
+        a, w = r.observe("agentview"), r.observe()
+        self.assertEqual((a.state, a.time_s), (w.state, w.time_s))
+        self.assertNotEqual(a.id, w.id)
+        t = r.move(delta=[.05, 0, 0])
+        self.assertEqual(t.before, w.id)
+        g = m.read(frame=t.after, camera="agentview")
+        self.assertEqual(g.id, r.observe("agentview").id)
+        self.assertEqual(m.read(frame=a.id, camera="wrist").id, w.id)
+        self.assertEqual(m.search(frame=a.id), (t,))
+        self.assertEqual(m.search(frame=g.id), (t,))
+        self.assertEqual(r.gripper(-1).before, t.after)
+        self.assertEqual(len(m.search(frame=g.id)), 2)
+        self.assertEqual(len(host.robo.images), 6)
+        self.assertEqual(host.displayed, [])
+        host._globals["look"]([a.id, t.after, g.id])
+        self.assertEqual([int(x[0, 0, 0]) for x in host.displayed], [70, 1, 71])
+        with self.assertRaises(ValueError):
+            g.rgb.setflags(write=True)
+        with self.assertRaises(ValueError):
+            m.read(camera="agentview")
+        with self.assertRaises(ValueError):
+            m.read(frame=t.after, camera="depth")
+        self.assertEqual(host.robo.ticks, 9)
+
+    def test_missing_view_does_not_publish_half_a_pair(self):
+        h, events = Host(), []
+        m = bind_rgb(h, dual_rgb=True, record=events.append)
+        old = h.robo.image
+        h.robo.image = lambda name, **kw: old(name, **kw) if name == "wrist" else None
+        with self.assertRaisesRegex(ValueError, "agentview"):
+            h._globals["robo"].observe()
+        self.assertFalse(events)
+        with self.assertRaises(KeyError):
+            m.read(frame=0)
+        h.robo.image = old
+        self.assertEqual(h._globals["robo"].observe().id, 0)
+        self.assertEqual(h.robo.ticks, 0)
+
+    def test_dual_and_segment_prompts_are_independent(self):
+        args = dict(task="test", steps=290, turns=40, seconds=900, adaptive_motion=True)
+        default = prompt(**args)
+        self.assertNotIn("agentview", default)
+        self.assertNotIn("t.ok", default)
+        dual = prompt(**args, dual_rgb=True)
+        self.assertIn('robo.observe("agentview")', dual)
+        self.assertNotIn("t.ok", dual)
+        self.assertIn("t.ok", prompt(**args, segment_cells=True))
+        self.assertNotIn("agentview", prompt(**args, segment_cells=True))
+        self.assertIn("memory.read(frame=t.after", prompt(**args, dual_rgb=True, segment_cells=True))
+        with self.assertRaises(ValueError):
+            prompt(**args, settle_gripper=False, segment_cells=True)
+        with self.assertRaises(ValueError):
+            toolkit_for(Host, "unused", segment_cells=True)
+
     def test_position_tolerance_is_used_by_servo_feedback_and_prompt(self):
         with TemporaryDirectory() as folder:
             tool = toolkit_for(Host, Path(folder) / "events.jsonl", position_tol=.001)()
@@ -352,6 +413,18 @@ class RGBTests(unittest.TestCase):
         self.assertEqual(set(saved), {"wrist.png", "wrist_high.png"})
         self.assertEqual(read_joints(0), list(range(7)))
         np.testing.assert_array_equal(saved["wrist.png"], raw["robot0_eye_in_hand_image"][::-1])
+        raw["agentview_image"] = 17 + raw["robot0_eye_in_hand_image"]
+        def render_rgb(camera_name, height, width, depth):
+            self.assertFalse(depth)
+            return raw[camera_name + "_image"]
+        env.render_camera = render_rgb
+        install_recorder(tools, dual_rgb=True)
+        saved.clear()
+        tools.dump_state(NS(env=env), store)
+        self.assertEqual(set(saved), {"wrist.png", "wrist_high.png", "agentview.png", "agentview_high.png"})
+        for suffix in (".png", "_high.png"):
+            np.testing.assert_array_equal(saved["agentview"+suffix], raw["agentview_image"][::-1])
+            np.testing.assert_array_equal(saved["wrist"+suffix], raw["robot0_eye_in_hand_image"][::-1])
         raw["wrist_depth"] = np.ones((2, 2))
         with self.assertRaises(RuntimeError):
             tools.dump_state(NS(env=env), store)
@@ -466,11 +539,17 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(len(images), 2)
         self.assertEqual(extra["interaction_memory"]["reason"], "opposite_gap_change")
 
-    def gripper_session(self, gaps, *, budget=290, stop=None, mode="M2"):
+    def gripper_session(self, gaps, *, budget=290, stop=None, mode="M2", segment=False):
         readings = iter(gaps)
 
         class Servo:
             _recording = True
+
+            def _step_env(self, action):
+                raise AssertionError("stationary gripper test")
+
+            def move_pose(self, *args, **kwargs):
+                raise AssertionError("stationary gripper test")
 
             def recorded_frame_count(self):
                 return h.robo.ticks
@@ -484,7 +563,9 @@ class RetrievalTests(unittest.TestCase):
                     setattr(h.robo, stop, True)
                 return {stop: True} if stop else {}
 
-        h, r, _ = self.session(mode, control_budget=budget, libero_tools=NS(LiberoPrimitives=Servo))
+        h, r, _ = self.session(mode, control_budget=budget, libero_tools=NS(LiberoPrimitives=Servo),
+                               segment_cells=segment, adaptive_motion=segment, dual_rgb=segment,
+                               joint_positions=lambda step: [0.]*7)
         servo = Servo()
 
         def call(**kwargs):
@@ -497,6 +578,35 @@ class RetrievalTests(unittest.TestCase):
 
         h.robo.set_gripper = call
         return h, r
+
+    def test_segment_receipts_stop_on_empty_close_and_reset_next_cell(self):
+        h, r = self.gripper_session([.02]*3 + [.08]*3 + [.001]*3 + [.08]*3, mode="M3", segment=True)
+        self.assertTrue(r.gripper(1).ok)
+        self.assertTrue(r.gripper(-1).ok)
+        empty = r.gripper(1)
+        self.assertFalse(empty.ok)
+        with self.assertRaisesRegex(RuntimeError, "paused"):
+            r.gripper(-1)
+        self.assertEqual(h.robo.ticks, 9)
+        self.assertEqual(r.observe("agentview").state.step, 3)
+        packet, images = h._feedback(None, {"stdout": "ok"})
+        self.assertEqual(packet["stdout"], "ok")
+        self.assertTrue(packet["segment"]["paused"])
+        self.assertEqual([a["ok"] for a in packet["segment"]["actions"]], [True, True, False])
+        self.assertEqual(images, [])
+        self.assertTrue(r.gripper(-1).ok)
+        packet, _ = h._feedback(None, {})
+        self.assertFalse(packet["segment"]["paused"])
+        self.assertEqual(len(packet["segment"]["actions"]), 1)
+        self.assertEqual(h._feedback(None, {}), ({}, []))
+
+    def test_segment_stops_on_terminal_or_exhausted_budget(self):
+        for stop, budget in (("terminated", 290), ("truncated", 290), (None, 3)):
+            h, r = self.gripper_session([.02]*3, mode="M3", segment=True, stop=stop, budget=budget)
+            self.assertFalse(r.gripper(1).ok)
+            with self.assertRaisesRegex(RuntimeError, "paused"):
+                r.gripper(-1)
+            self.assertEqual(len(h.robo.calls), 1)
 
     def test_gripper_waits_for_measured_contact_in_one_action(self):
         h, r = self.gripper_session([.077, .073, .067, .061, .053, .046, .038, .030, .023,
