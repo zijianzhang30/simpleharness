@@ -101,6 +101,25 @@ After a stall, further motion and gripper requests in that Cell raise an excepti
 
 For other backends, `StallDetector` accepts absolute errors sampled at consistent intervals for a fixed target. The host owns timekeeping, fresh measurements, trajectory tracking, interruption and confirmation of a stationary state. Fit the interval and thresholds to the hardware. Preserve the controller's fault and hold rules. The LIBERO adapter does not control hardware.
 
+### Trajectory tracking on the LIBERO Panda
+
+For fresh M3 episodes, `--trajectory-motion` enables trajectory tracking and the adaptive motion features below. To reproduce the previous controller, replace it with `--adaptive-motion`. The two modes use the same prompt, four robot calls, measured hand axes when enabled, stationary gripper logic and episode memory.
+
+```sh
+python -m tools.run_rgb results/upper-tracked --suite libero_goal_swap --task 3 --seed 7 \
+  --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --trajectory-motion --body-description
+```
+
+The example allows 290 control steps. For a separate 500-step diagnostic on a host that spends 10 steps settling, use a fresh output directory and set `--max-episode-steps 510`. Keep the seed, budget and model fixed when comparing controllers. An embedding host should pass `memory_mode="M3", adaptive_motion=True, trajectory_motion=True` to `libero_rgb.toolkit_for` and `adaptive_motion=True` to `libero_rgb.prompt`.
+
+* A single `robo.move()` plans a straight line for the grasp point. Translation and the requested pitch and yaw share a trapezoidal speed profile with triangular ramps on short motions. The planner uses the shorter angular differences across ±π. It retains H2's projected angles, with no roll argument.
+* At `speed=1` the reference rates are at most 0.23 m/s and 1.45 rad/s, with a nominal 0.22 s ramp. The ratio scales both rates. These are planned rates. Actual motion depends on tracking, contact and load.
+* The adapter reads measured pose every 50 ms of simulation time. Velocity and acceleration feedforward, measured velocity damping and a bounded correction for small residual errors track the reference. Each action uses the H2 driver's cancellable recorded step. The tracker respects the remaining budget, the per-call limit of 150 steps, termination and truncation. IK still checks only the endpoint. A straight path can intersect an obstacle.
+* The tracker compares progress along the lag direction for translation and rotation separately. Five consecutive slow samples outside the tracking limits can return `stalled` and pause movement for that Cell. Slow motion under contact can trigger this early return even if the previous servo would eventually reach the target. Check the measured outcome before retrying.
+* Each motion yields one transition. The host trace adds `planned_steps` and `tracking` to the progress event. Each row contains the tick, position lag in metres, angular lag in radians and the two consecutive slow-sample counts. The existing `checks` rows continue to report the error to the final goal. Only the before and after observations enter transition memory.
+
+This implementation adapts the motion planning and feedback ideas from HexaShell to H2. It uses the fixed-base, 20 Hz LIBERO Panda OSC_POSE configuration (normalized translation scale 0.05 m, rotation scale 0.5 rad, proportional gain 150 and critical damping). The controller does not access simulator object state, depth, segmentation, camera geometry or contact labels. Physical robots require their own command mapping, timing, gains and independent protection.
+
 ### Optional adaptive motion for M3
 
 Enable `--adaptive-motion` for fresh RGB episodes on the LIBERO Panda. The additional pose controls below are independent of stationary gripper feedback. Planar and archived-stall experiments leave adaptive motion disabled.

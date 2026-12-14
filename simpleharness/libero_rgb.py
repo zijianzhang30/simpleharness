@@ -56,14 +56,17 @@ def install_recorder(libero_tools):
 
 def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
                 libero_tools=None, position_tol=None, adaptive_motion=False, settle_gripper=True,
-                describe_body=False):
+                describe_body=False, trajectory_motion=False):
+    if trajectory_motion and not adaptive_motion:
+        raise ValueError("trajectory motion requires adaptive motion")
     progress = None
     if adaptive_motion and (memory_mode != "M3" or joint_positions is None):
         raise ValueError("adaptive motion requires M3 and joint readings")
     if memory_mode == "M3":
         if libero_tools is None:
             raise ValueError("M3 requires the LIBERO tools module before host boot")
-        progress = ProgressMonitor(libero_tools.LiberoPrimitives, adaptive=adaptive_motion)
+        progress = ProgressMonitor(libero_tools.LiberoPrimitives, adaptive=adaptive_motion,
+                                   trajectory=trajectory_motion)
     gripper_monitor = None
     if settle_gripper and libero_tools is not None and hasattr(libero_tools.LiberoPrimitives, "set_gripper"):
         gripper_monitor = GripperMonitor(libero_tools.LiberoPrimitives)

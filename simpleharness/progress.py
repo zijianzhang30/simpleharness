@@ -175,7 +175,10 @@ class GripperMonitor:
 class ProgressMonitor:
     """One per single-episode H2 process. Never issue an action outside the native servo."""
 
-    def __init__(self, primitives, *, adaptive=False):
+    def __init__(self, primitives, *, adaptive=False, trajectory=False):
+        if trajectory and not adaptive:
+            raise ValueError("trajectory tracking requires adaptive motion")
+        self.trajectory = trajectory
         original = primitives.move_pose
         if getattr(original, "_progress_checked", False):
             raise ValueError("progress monitor already installed")
@@ -197,6 +200,10 @@ class ProgressMonitor:
             self.samples = None
             if not driver._recording:
                 raise RuntimeError("M3 requires H2's per-step recording")
+            if self.trajectory:
+                from .trajectory import track
+                result, self.samples = track(driver, xyz, max_steps=min(150, int(max_steps)), **kwargs)
+                return result
             tolerances = (kwargs.get("tol", .012),) + (kwargs.get("ori_tol", .05),) * 2
             args = xyz, kwargs.get("target_pitch"), kwargs.get("target_yaw")
             detector = (WindowProgress(tolerances) if adaptive else

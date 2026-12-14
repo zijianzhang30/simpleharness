@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--memory-mode", choices=("M1", "M2", "M3"), default="M1")
     parser.add_argument("--adaptive-motion", action="store_true",
                         help="enable Panda endpoint checks, fine motion and faster stall feedback in M3")
+    parser.add_argument("--trajectory-motion", action="store_true",
+                        help="use synchronized Panda trajectory tracking in M3 (includes adaptive motion)")
     parser.add_argument("--body-description", action="store_true",
                         help="describe Panda geometry and report live approach and jaw axes in RGB state")
     parser.add_argument("--encourage-loop", action="store_true",
@@ -38,6 +40,8 @@ def main():
                         help="replay to an archived M3 stall, then continue with view A, B or C")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
+    if args.trajectory_motion:
+        args.adaptive_motion = True
     if args.body_description and (args.planar or args.from_stall):
         parser.error("--body-description requires a fresh RGB episode")
     if args.adaptive_motion and (args.memory_mode != "M3" or args.from_stall or args.planar):
@@ -100,7 +104,7 @@ def main():
         play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl",
                                       joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget,
                                       libero_tools=tools, adaptive_motion=args.adaptive_motion,
-                                      describe_body=args.body_description)
+                                      describe_body=args.body_description, trajectory_motion=args.trajectory_motion)
         play.build_prompt = build_prompt
     if args.boot_only:
         toolkit, daemons = host.boot(cell, args.output, env_only=True, rpent_root=args.rpent_root)

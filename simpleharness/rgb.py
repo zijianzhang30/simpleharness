@@ -234,17 +234,26 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         check = None
         tol = tolerance
         options = servo_options
+        trajectory = action == "move" and getattr(progress, "trajectory", False)
+        remaining = None
         if adaptive:
             progress.gaps.clear()
             if action == "move":
                 if relative:
                     tol = min(tolerance, max(.002, .2 * dist(s.eef_pos, target[:3])))
                 options = dict(tol=tol, step_clip=.02*speed, pitch_step=.08*speed, yaw_step=.08*speed)
+                if trajectory and control_budget is not None:
+                    if count is None:
+                        raise RuntimeError("missing trajectory control step counter")
+                    remaining = max(0, control_budget - count)
+                    options["max_steps"] = min(150, remaining)
                 check = preflight(s, target, tol)
                 if check not in ("verified", "unreachable", "ik_unverified"):
                     raise RuntimeError("invalid reachability check")
         try:
-            if check in ("unreachable", "ik_unverified"):
+            if trajectory and remaining == 0:
+                backend_status = "no_steps"
+            elif check in ("unreachable", "ik_unverified"):
                 backend_status = check
             elif action == "move":
                 pitch, yaw = target[3:] if len(target) == 5 else (None, None)
@@ -303,6 +312,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                                                        for a, b in angles)
             if error:
                 status = "timeout" if error == "TimeoutError" else "error"
+            elif backend_status == "no_steps":
+                status = "no_steps"
             elif backend_status in ("unreachable", "ik_unverified"):
                 status, reached = backend_status, False
             elif backend_status in ("blocked", "timeout", "stalled"):
