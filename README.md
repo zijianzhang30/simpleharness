@@ -70,6 +70,21 @@ Fresh LIBERO RGB episodes in M1, M2 and M3 use the measured Panda finger gap for
 
 The policy receives wrist RGB and robot state without depth, camera intrinsics or a camera-to-robot transform. Physical deployment still requires a consistent end-effector frame, measured finger width, robot-specific motion limits and stop handling. Validate timing and gap thresholds on the target controller.
 
+### Optional Panda body description
+
+For a fresh LIBERO RGB episode, add `--body-description` to show Panda geometry, joint limits and H2 angle conventions in the prompt. The default stays off for paired comparisons. Use the same seed, task, controller and budgets for both runs. Planar tests and archived stall replay retain their original prompts.
+
+```sh
+python -m tools.run_rgb results/upper-body --suite libero_goal_swap --task 3 --seed 28 \
+  --max-episode-steps 300 --reset-steps-used 10 --memory-mode M3 --adaptive-motion --body-description
+```
+
+With the option enabled, `robo.state()`, `robo.observe().state` and `memory.read(frame=id).state` include two world-frame unit vectors. `approach_axis` points toward the fingertips and `jaw_axis` runs along the opening direction toward finger 1. These are the +Z and +Y columns of the measured hand rotation, respectively. The grip site's local X axis has the opposite sign to `jaw_axis`. A three-element move target still specifies the grasp point in metres.
+
+The dimensions use the stock robosuite Panda MJCF and finger collision mesh. The hand-to-grip offset is 97 mm, nominal maximum opening is 80 mm, and the tip reaches about 9 mm past the grip point. The adapter derives both axes from the current hand quaternion on each state read. No additional observation, camera calibration, motion, new robot call or task-specific instruction is required. Other robot models need a verified tool frame, geometry and angle convention.
+
+When embedding the adapter, pass `describe_body=True` to both `libero_rgb.toolkit_for` and `libero_rgb.prompt`.
+
 ### Optional M3 motion monitoring
 
 M3 combines M2 retrieval with early return from the LIBERO pose servo. Compare M2 and M3 to study execution cost. Keep M1 and M2 for experiments that vary only memory delivery.

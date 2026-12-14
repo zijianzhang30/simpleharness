@@ -1,8 +1,11 @@
-"""LIBERO Panda endpoint check. Only joint readings and rigid robot geometry are used."""
+"""LIBERO Panda proprioception, gripper geometry and endpoint checks."""
 
+from dataclasses import dataclass, field
 from math import atan2, cos, dist, sin
 
 import numpy as np
+
+from .rgb import RobotState
 
 
 # robosuite Panda joint origins, fixed quarter turns about x, and hinge limits (m, rad).
@@ -23,6 +26,38 @@ def _rotation(q):
 
 
 _HAND = _rotation((0, 0, -.383, .924))
+
+
+@dataclass(frozen=True, slots=True)
+class PandaState(RobotState):
+    """H2 reports the hand quaternion, not the rotated grip-site frame."""
+
+    approach_axis: tuple = field(init=False)
+    jaw_axis: tuple = field(init=False)
+
+    def __post_init__(self):
+        hand = _rotation(self.eef_quat)
+        # robosuite panda_gripper.xml: the site has a -90 degree z offset.
+        # Hand +z points to the tips. Hand +y (site -x) points to finger 1.
+        object.__setattr__(self, "approach_axis", tuple(map(float, hand[:, 2])))
+        object.__setattr__(self, "jaw_axis", tuple(map(float, hand[:, 1])))
+
+
+def body_description():
+    """Fixed Panda model data and H2 conventions, independent of scene or task."""
+    limits = " ".join(f"[{lo:g},{hi:g}]" for lo, hi in zip(_LOW, _HIGH))
+    # In the stock Panda MJCF the grip site is at 97 mm along hand z.
+    # Finger base 52.4 mm + collision mesh extent 53.85 mm gives ~9 mm overhang.
+    return f"""The fixed-base Panda has seven arm joints. Limits in joint_pos order (radians) are {limits}.
+move targets eef_pos, the grasp point between the fingers, 0.097 m from the hand origin.
+Finger length is about 0.054 m. Tips extend about 0.009 m beyond eef_pos. Maximum opening is 0.080 m.
+robo.state() and each saved frame's state include two measured world unit vectors derived from eef_quat.
+approach_axis points from the hand toward the fingertips (hand +Z). The fingers close toward each
+other along jaw_axis (hand +Y toward finger 1). The two axes are perpendicular.
+Pitch is atan2(approach_axis[1], -approach_axis[2]). From straight down, positive pitch tilts toward
+world +Y, negative toward -Y. Yaw is the azimuth of hand +X measured from world +X toward +Y.
+When pointing straight down, yaw 0 gives a Y-aligned jaw axis and yaw pi/2 gives an X-aligned one.
+"""
 
 
 def _forward(q):

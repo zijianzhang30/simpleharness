@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 
 from .progress import GRIP_LIMIT, GripperMonitor, ProgressMonitor
-from .panda import PandaReach
-from .rgb import bind_rgb
+from .panda import PandaReach, PandaState, body_description
+from .rgb import RobotState, bind_rgb
 from .retrieval import Retrieval
 
 
@@ -55,7 +55,8 @@ def install_recorder(libero_tools):
 
 
 def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", control_budget=None,
-                libero_tools=None, position_tol=None, adaptive_motion=False, settle_gripper=True):
+                libero_tools=None, position_tol=None, adaptive_motion=False, settle_gripper=True,
+                describe_body=False):
     progress = None
     if adaptive_motion and (memory_mode != "M3" or joint_positions is None):
         raise ValueError("adaptive motion requires M3 and joint readings")
@@ -84,7 +85,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                      joint_positions=joint_positions, on_transition=self._retrieval.observe,
                      preflight=PandaReach() if adaptive_motion else None, control_budget=control_budget,
                      initial_gripper=initial_gripper, progress=progress, position_tol=position_tol,
-                     gripper_monitor=gripper_monitor)
+                     gripper_monitor=gripper_monitor, state_type=PandaState if describe_body else RobotState)
 
         def _feedback(self, before, extra):
             # H2 can report a controller error at the horizon before setting truncated.
@@ -119,7 +120,7 @@ LOOP_HINT = ("When useful, write a short bounded feedback loop inside a Python C
 
 
 def prompt(task, *, steps, turns, seconds, position_tol=.012, encourage_loop=False, adaptive_motion=False,
-           settle_gripper=True):
+           settle_gripper=True, describe_body=False):
     precision = (f"Absolute position tolerance is {position_tol:g} m. For delta use 20% of travel, bounded to 0.002..{position_tol:g} m. "
                  "Angle tolerance is 0.05 rad." if adaptive_motion else
                  f"H2 servo tolerances are {position_tol:g} m and 0.05 rad.")
@@ -134,7 +135,7 @@ Use only the documented API, NumPy and local computations. No camera parameters,
 object states, files or simulator internals. Variables and functions persist for this episode.
 robo.state() gives step, eef_pos (world xyz metres, +z up), eef_quat (xyzw), eef_pitch (0 down),
 eef_yaw, joint_pos if available, gripper_qpos, gripper_opening (metres), terminated and truncated.
-f = robo.observe("wrist") returns an object with f.id, f.time_s, f.rgb and f.state. It does not display the image.
+{body_description() if describe_body else ""}f = robo.observe("wrist") returns an object with f.id, f.time_s, f.rgb and f.state. It does not display the image.
 robo.move(pose=[x,y,z]) or robo.move(delta=[dx,dy,dz]) moves in world axes, holding the gripper command.
 Optionally append pitch and yaw in radians, absolute for pose and increments for delta.
 Use small safe motions within workspace, at most 0.30 m planar travel per command. Check feedback.

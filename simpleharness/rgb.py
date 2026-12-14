@@ -113,7 +113,7 @@ def _view(rgb, crop, zoom, marks):
 
 def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, initial_gripper=-1,
              on_transition=None, progress=None, position_tol=None, preflight=None, control_budget=None,
-             gripper_monitor=None):
+             gripper_monitor=None, state_type=RobotState):
     """Bind once to a fresh H2 cells host. The host owns the controller and safety limits."""
     if "memory" in toolkit._globals or getattr(toolkit, "arm", "cells") != "cells":
         raise ValueError("expected a fresh cells host")
@@ -149,7 +149,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         if step < 0 or abs(np.linalg.norm(q) - 1) > 0.01:
             raise ValueError("missing recorded step or invalid orientation")
         pitch, yaw, gap = _vector((s.eef_pitch, s.eef_yaw, s.gripper_opening), (3,))
-        return RobotState(step, _vector(s.eef_pos, (3,)), q, pitch, yaw,
+        return state_type(step, _vector(s.eef_pos, (3,)), q, pitch, yaw,
                           None if joints is None else _vector(joints, range(1, 33)),
                           _vector(s.gripper_qpos, (2,)), gap, bool(s.terminated), bool(s.truncated))
 

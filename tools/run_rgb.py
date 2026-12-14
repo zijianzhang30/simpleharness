@@ -26,6 +26,8 @@ def main():
     parser.add_argument("--memory-mode", choices=("M1", "M2", "M3"), default="M1")
     parser.add_argument("--adaptive-motion", action="store_true",
                         help="enable Panda endpoint checks, fine motion and faster stall feedback in M3")
+    parser.add_argument("--body-description", action="store_true",
+                        help="describe Panda geometry and report live approach and jaw axes in RGB state")
     parser.add_argument("--encourage-loop", action="store_true",
                         help="append one optional feedback-loop suggestion to a fresh RGB task prompt")
     parser.add_argument("--planar", choices=("A", "B", "C"),
@@ -36,6 +38,8 @@ def main():
                         help="replay to an archived M3 stall, then continue with view A, B or C")
     parser.add_argument("--boot-only", action="store_true")
     args = parser.parse_args()
+    if args.body_description and (args.planar or args.from_stall):
+        parser.error("--body-description requires a fresh RGB episode")
     if args.adaptive_motion and (args.memory_mode != "M3" or args.from_stall or args.planar):
         parser.error("--adaptive-motion requires a fresh M3 RGB episode")
     if args.encourage_loop and (args.planar or args.from_stall or args.boot_only):
@@ -79,7 +83,8 @@ def main():
         if set(card.images) != {"wrist"}:
             raise RuntimeError("expected one initial wrist image")
         return prompt(card.task_language, steps=budget, turns=args.turns, seconds=args.seconds,
-                      encourage_loop=args.encourage_loop, adaptive_motion=args.adaptive_motion)
+                      encourage_loop=args.encourage_loop, adaptive_motion=args.adaptive_motion,
+                      describe_body=args.body_description)
 
     # One fresh process and workspace per episode. Install hooks before tool registration.
     args.output.mkdir(parents=True, exist_ok=False)
@@ -94,7 +99,8 @@ def main():
     else:
         play.ArmToolkit = toolkit_for(play.ArmToolkit, args.output / "events.jsonl",
                                       joint_positions=joints, memory_mode=args.memory_mode, control_budget=budget,
-                                      libero_tools=tools, adaptive_motion=args.adaptive_motion)
+                                      libero_tools=tools, adaptive_motion=args.adaptive_motion,
+                                      describe_body=args.body_description)
         play.build_prompt = build_prompt
     if args.boot_only:
         toolkit, daemons = host.boot(cell, args.output, env_only=True, rpent_root=args.rpent_root)

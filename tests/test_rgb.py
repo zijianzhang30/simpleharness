@@ -11,6 +11,7 @@ import numpy as np
 
 from simpleharness import bind_rgb
 from simpleharness.libero_rgb import LOOP_HINT, disable_depth, install_recorder, prompt, toolkit_for
+from simpleharness.panda import body_description
 
 
 class Robot:
@@ -79,6 +80,51 @@ class RGBTests(unittest.TestCase):
         self.m = bind_rgb(self.host, record=self.events.append, control_steps=self.raw._backend.env_steps)
         self.r = self.host._globals["robo"]
         self.look = self.host._globals["look"]
+
+    def test_body_profile_is_opt_in_and_does_not_change_actions(self):
+        args = dict(task="Test", steps=290, turns=40, seconds=900, adaptive_motion=True)
+        base = prompt(**args)
+        extra = prompt(**args, describe_body=True)
+        self.assertIn(body_description(), extra)
+        self.assertEqual(extra.replace(body_description(), ""), base)
+        self.assertNotIn("approach_axis", base)
+        self.assertFalse(hasattr(self.r.state(), "jaw_axis"))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "events.jsonl"
+            host = toolkit_for(Host, path, describe_body=True)()
+            r = host._globals["robo"]
+            self.assertEqual(set(vars(r)), set(vars(self.r)))
+            host.robo.quat = [1., 0., 0., 0.]  # straight down, yaw 0
+            frame = r.observe()
+            self.assertEqual(frame.state.approach_axis, (0., 0., -1.))
+            self.assertEqual(frame.state.jaw_axis, (0., -1., 0.))
+            self.assertEqual(r.state(), frame.state)
+            self.assertEqual(host.robo.ticks, 0)
+            t = r.move(delta=[.03, 0, 0])
+            self.assertEqual((t.steps, host.robo.calls), (4, [("move", -1)]))
+            saved = host._globals["memory"].read(frame=t.before)
+            self.assertEqual(saved.state, frame.state)
+            with self.assertRaises(FrozenInstanceError):
+                saved.state.jaw_axis = (1., 0., 0.)
+            log = json.loads(path.read_text().splitlines()[0])
+            self.assertEqual(log["state"]["jaw_axis"], [0., -1., 0.])
+            self.assertNotIn("secret", path.read_text())
+
+    def test_hand_axes_for_tilt_yaw_and_quaternion_sign(self):
+        with TemporaryDirectory() as folder:
+            host = toolkit_for(Host, Path(folder) / "events.jsonl", describe_body=True)()
+            r = host._globals["robo"]
+            h = math.sqrt(.5)
+            cases = [((h, h, 0, 0), (0, 0, -1), (1, 0, 0)),  # down, yaw pi/2
+                     ((h, 0, 0, h), (0, -1, 0), (0, 0, 1)),  # pitch -pi/2
+                     ((h, 0, 0, -h), (0, 1, 0), (0, 0, -1))]
+            for q, approach, jaw in cases:
+                for sign in (1, -1):
+                    host.robo.quat = [sign*x for x in q]
+                    s = r.state()
+                    np.testing.assert_allclose(s.approach_axis, approach, atol=1e-12)
+                    np.testing.assert_allclose(s.jaw_axis, jaw, atol=1e-12)
+                    self.assertAlmostEqual(np.dot(s.approach_axis, s.jaw_axis), 0.)
 
     def test_boundary_auto_capture_and_relative_motion(self):
         self.assertEqual(set(vars(self.r)), {"observe", "state", "move", "gripper"})
