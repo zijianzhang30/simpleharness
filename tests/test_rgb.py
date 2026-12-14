@@ -607,6 +607,26 @@ class RetrievalTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "paused"):
                 r.gripper(-1)
             self.assertEqual(len(h.robo.calls), 1)
+            packet, _ = h._feedback(None, {})
+            segment = packet["segment"]
+            if stop:
+                self.assertTrue(segment[stop])
+                self.assertIn("finish", segment["next"])
+            else:
+                self.assertNotIn("next", segment)
+
+    def test_segment_end_during_unfinished_move_reports_environment_stop(self):
+        h, r = self.gripper_session([.02]*3, mode="M3", segment=True)
+        original = r.gripper(1)
+        from dataclasses import replace
+        h._segment.append(replace(original, action="move", status="not_reached", reached=False,
+                                  terminated=True, truncated=False))
+        packet, _ = h._feedback(None, {})
+        segment = packet["segment"]
+        self.assertEqual(segment["actions"][-1]["status"], "not_reached")
+        self.assertTrue(segment["terminated"])
+        self.assertIn("finish", segment["next"])
+        self.assertNotIn("success", segment)
 
     def test_gripper_waits_for_measured_contact_in_one_action(self):
         h, r = self.gripper_session([.077, .073, .067, .061, .053, .046, .038, .030, .023,

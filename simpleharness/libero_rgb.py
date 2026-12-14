@@ -97,8 +97,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                 self._retrieval.observe(history, frames)
                 if segment_cells:
                     t = history[-1]
-                    self._segment.append(dict(id=t.id, action=t.action, status=t.status, steps=t.steps,
-                                              ok=t.ok, holding=t.holding, after=t.after))
+                    self._segment.append(t)
 
             bind_rgb(self, record=record, control_steps=self.robo._backend.env_steps,
                      joint_positions=joint_positions, on_transition=receive,
@@ -109,8 +108,16 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
 
         def _feedback(self, before, extra):
             if self._segment:
-                actions, self._segment = self._segment, []
-                segment = dict(actions=actions, paused=not actions[-1]["ok"])
+                records, self._segment = self._segment, []
+                last = records[-1]
+                actions = [dict(id=t.id, action=t.action, status=t.status, steps=t.steps,
+                                ok=t.ok, holding=t.holding, after=t.after) for t in records]
+                segment = dict(actions=actions, paused=not last.ok)
+                # The environment can stop mid-move, even with status="not_reached".
+                # Expose the stop independently. Only the host scores success.
+                if last.terminated or last.truncated:
+                    segment.update(terminated=last.terminated, truncated=last.truncated,
+                                   next="Episode ended. Call finish now. Do not issue another action.")
                 self._record_rgb(dict(event="segment", **segment))
                 extra = {"segment": segment, **extra}
             # H2 can report a controller error at the horizon before setting truncated.
