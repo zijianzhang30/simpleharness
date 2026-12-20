@@ -4,3 +4,7 @@ __pycache__/
 build/
 dist/
 results/
+/runs/
+/snapshots/
+/verified-sha256.json
+/point.log

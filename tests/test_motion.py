@@ -93,7 +93,7 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(list(check.gaps), [.024]*3)
         self.assertEqual(driver.move_pose((.03, 0, 0), max_steps=13), {"steps_used": 13})
 
-    def session(self, *, segment=False):
+    def session(self, *, segment=False, diagnose=None, monitor=None, dry_run_moves=False):
         progress = NS(adaptive=True, gaps=[], consume=lambda: dict(status=None, checks=[]))
         s = NS(step=0, joint_pos=None, eef_pos=(0, 0, 1), eef_quat=(1, 0, 0, 0),
                eef_pitch=0, eef_yaw=0, gripper_opening=.08, gripper_qpos=(.04, -.04),
@@ -113,9 +113,115 @@ class MotionTests(unittest.TestCase):
                  move_pose=move)
         host = NS(_globals={}, _cell_index=1, robo=raw)
         memory = bind_rgb(host, control_steps=lambda: 5*s.step, control_budget=290, segment_cells=segment,
+                          diagnose=diagnose, gripper_monitor=monitor, dry_run_moves=dry_run_moves,
                           progress=progress, preflight=lambda s, goal, tol:
                           "verified" if goal[2] < 2 else "unreachable")
         return host._globals['robo'], memory, commands, progress, host
+
+    def test_preview_only_checks_ik_and_does_not_pause_or_change_motion(self):
+        robot, memory, commands, progress, host = self.session(segment=True, dry_run_moves=True)
+        progress.gaps.extend([.02]*3)
+        progress.trajectory = True
+        original = robot.state()
+        bad = robot.move(pose=[0, 0, 3], dry_run=True)
+        self.assertFalse(bad)
+        self.assertEqual(bad.status, "unreachable")
+        q = robot.move(delta=[.03, 0, 0], dry_run=True)
+        self.assertTrue(q.ok)
+        self.assertEqual(q.target, (.03, 0., 1.))
+        self.assertTrue(robot.move(pose=[0, 0, 1, 0, 0, 0], dry_run=True).ok)
+        self.assertEqual((robot.state(), memory.search(), commands, progress.gaps), (original, (), [], [.02]*3))
+        with self.assertRaises(KeyError):
+            memory.read(frame=0)
+        progress.trajectory = False
+        live = robot.move(delta=[.03, 0, 0])
+        self.assertEqual((live.id, live.before, live.target, live.preflight), (0, 0, q.target, q.status))
+        self.assertEqual(len(commands), 1)
+
+    def test_preview_rejects_mixed_actions_and_respects_stop(self):
+        robot, memory, commands, _, host = self.session(segment=True, dry_run_moves=True)
+        for opt in (dict(grip=1), dict(via=[[0, 0, 1]]), dict(phases=[dict(grip=1)])):
+            with self.assertRaises(ValueError):
+                robot.move(pose=[0, 0, 1], dry_run=True, **opt)
+        with self.assertRaises(TypeError):
+            robot.move(delta=[.1, 0, 0], dry_run=0)
+        self.assertEqual(commands, [])
+        robot.move(pose=[0, 0, 3])
+        with self.assertRaisesRegex(RuntimeError, "paused"):
+            robot.move(delta=[.1, 0, 0], dry_run=True)
+        self.assertEqual(len(memory.search()), 1)
+        self.assertEqual(commands, [])
+
+    def test_preview_is_opt_in_and_cannot_clear_a_fault(self):
+        disabled, _, commands, _, _ = self.session()
+        with self.assertRaises(ValueError):
+            disabled.move(pose=[0, 0, 1], dry_run=True)
+        self.assertEqual(commands, [])
+        robot, memory, commands, _, host = self.session(dry_run_moves=True)
+
+        def interrupted(**kwargs):
+            commands.append(kwargs)
+            raise RuntimeError("no feedback")
+
+        host.robo.move_pose = interrupted
+        with self.assertRaisesRegex(RuntimeError, "no feedback"):
+            robot.move(delta=[.01, 0, 0])
+        host._cell_index += 1
+        for preview in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "motion disabled"):
+                robot.move(delta=[.01, 0, 0], dry_run=preview)
+        self.assertEqual((len(commands), len(memory.search())), (1, 1))
+
+    def test_diagnostic_is_read_only_and_uses_actual_feedback(self):
+        from simpleharness.diagnostics import diagnose
+        robot, memory, commands, progress, host = self.session(diagnose=diagnose)
+        s = host.robo.state()
+        s.joint_pos = (0., 0., 0., -1., 0., 1., 2.8873)
+        s.eef_yaw = pi-.01
+        progress.consume = lambda: dict(status="stalled", tracking=[(5, .01, .02, 5, 0)],
+                                        checks=[(i, .03-.002*i, 0., .02) for i in range(6)])
+        def partial(**kwargs):
+            commands.append(kwargs)
+            s.step += 1
+            s.eef_pos = (.01, 0., 1.)
+        host.robo.move_pose = partial
+        t = robot.move(pose=[.03, 0, 1., 0., -pi+.01])
+        diag = memory.read().diagnostic
+        self.assertEqual((t.steps, len(commands), t.status, t.ok), (5, 1, "stalled", False))
+        self.assertEqual(diag.remaining_xyz_m, (.02, 0., 0.))
+        self.assertEqual(diag.remaining_pitch_yaw_rad, (0., .02))
+        self.assertEqual((diag.nearest_joint_1based, diag.limit_side, diag.margin_rad), (7, "upper", .01))
+        self.assertEqual((diag.xyz_gain_m, diag.recent_ticks, diag.slow_channels), (.01, 5, ("translation",)))
+        self.assertFalse(diag.possible_slip)
+
+    def test_diagnostic_does_not_confuse_closing_and_slip(self):
+        from simpleharness.diagnostics import diagnose
+        robot, _, _, _, host = self.session(diagnose=diagnose)
+        first = robot.move(delta=[.015, 0, 0], grip=1)
+        self.assertFalse(first.diagnostic.possible_slip)
+        self.assertIsNone(first.diagnostic.margin_rad)
+        s = host.robo.state()
+        def narrow(**kw):
+            s.step += 1
+            s.eef_pos = tuple(kw["xyz"])
+            s.gripper_opening -= .006
+        host.robo.move_pose = narrow
+        self.assertTrue(robot.move(delta=[.01, 0, 0]).diagnostic.possible_slip)
+        self.assertFalse(robot.move(delta=[.01, 0, 0], grip=-1).diagnostic.possible_slip)
+
+    def test_gripper_timeout_has_a_nullable_diagnostic(self):
+        from simpleharness.diagnostics import diagnose
+        def jaw(raw, command, remaining):
+            raw.state().step += 1
+            raw.state().gripper_opening = .03
+            return NS(), [.07, .06, .05, .04, .03]
+        robot, memory, _, _, host = self.session(diagnose=diagnose, monitor=NS(drive=jaw))
+        t = robot.gripper(+1)
+        self.assertEqual(t.status, "settle_timeout")
+        self.assertIsNone(t.diagnostic)
+        self.assertIsNone(memory.read().diagnostic)
+        host._cell_index += 1
+        self.assertIsNotNone(robot.move(delta=[.02, 0, 0]).diagnostic)
 
     def test_tolerance_speed_and_latch(self):
         robot, memory, cmds, _, _ = self.session()

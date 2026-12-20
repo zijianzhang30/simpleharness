@@ -37,6 +37,71 @@ class Driver:
 
 
 class TrajectoryTests(unittest.TestCase):
+    def test_prompt_costs_follow_the_profile(self):
+        from simpleharness.trajectory import motion_budget_hint
+        hint = motion_budget_hint()
+        start = np.zeros(5)
+        end = np.array([0., .2, 0., 0., 0.])
+        self.assertIn(f"{Profile(start, end, 1.).steps} steps at speed=1", hint)
+        self.assertIn(f"{Profile(start, end, .5).steps} at speed=.5", hint)
+        end[4] = math.pi / 2
+        self.assertIn(f"{Profile(start, end, 1.).steps} with a simultaneous", hint)
+
+    def flight_host(self, budget=150):
+        class Sim(Driver):
+            pass
+        monitor = ProgressMonitor(Sim, adaptive=True, trajectory=True)
+        driver = Sim()
+        def state():
+            return NS(step=len(driver.log), joint_pos=None, eef_pos=driver.xyz, eef_quat=driver.q,
+                      eef_pitch=0., eef_yaw=0., gripper_opening=.023,
+                      gripper_qpos=(.011,-.012), terminated=False, truncated=False)
+        raw = NS(state=state, move_pose=driver.move_pose, image=lambda *a, **k: np.zeros((3,3,3),np.uint8))
+        host = NS(_globals={}, _cell_index=1, robo=raw)
+        memory = bind_rgb(host, control_steps=driver.recorded_frame_count, control_budget=budget,
+                          progress=monitor, preflight=lambda *args: 'verified', segment_cells=True)
+        return host, host._globals['robo'], driver, memory
+
+    def test_flight_rejections_pause_only_current_cell(self):
+        for extra in ([], [0.,0.], [0.,0.,0.]):
+            for goal,budget,reason in [([.09,.08,0.],150,'60 degrees'), ([.25,0.,0.],18,'budget')]:
+                with self.subTest(extra=extra, reason=reason):
+                    h,api,d,memory = self.flight_host(budget)
+                    send = h.robo.move_pose
+                    h.robo.move_pose = lambda **kw: self.fail("rejected flight reached driver")
+                    t = api.move(pose=goal+extra, via=[[.09,0.,0.]+extra])
+                    self.assertEqual((t.status,t.steps,t.control_steps_left), ('rejected',0,budget))
+                    self.assertFalse(t.ok)
+                    self.assertIn(reason, t.error)
+                    self.assertEqual(memory.read(), t)
+                    self.assertEqual(d.log, [])
+                    with self.assertRaisesRegex(RuntimeError, "motion paused"):
+                        api.gripper(-1)
+                    h._cell_index += 1
+                    h.robo.move_pose = send
+                    self.assertTrue(api.move(pose=[.045,0.,0.]).ok)
+                    self.assertTrue(d.log)
+
+    def test_valid_flight_still_runs(self):
+        h,api,d,memory = self.flight_host()
+        self.assertTrue(api.move(pose=[.18,0.,0.], via=[[.09,0.,0.]]).ok)
+        self.assertGreater(len(d.log), 0)
+
+    def test_unknown_driver_faults_still_latch(self):
+        for stepped in (False, True):
+            h,api,d,memory = self.flight_host()
+            def fail(**kwargs):
+                if stepped:
+                    d._step_env(np.zeros(7))
+                    raise ValueError("partial execution")
+                raise RuntimeError("return path lost")
+            h.robo.move_pose = fail
+            with self.assertRaises((RuntimeError, ValueError)):
+                api.move(pose=[.18,0.,0.], via=[[.09,0.,0.]])
+            h._cell_index += 1
+            with self.assertRaisesRegex(RuntimeError, "motion disabled"):
+                api.move(pose=[.04,0.,0.])
+
     def test_trapezoid_and_triangle_share_path_and_respect_rates(self):
         for length, angle, speed in ((.26, .75, 1.), (.01, 0., .7), (.08, -1.2, .3)):
             goal = np.array([.6*length, .8*length, 0., angle, 0.])

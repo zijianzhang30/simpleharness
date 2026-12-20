@@ -2,7 +2,204 @@
 
 SimpleHarness runs persistent Python cells on an existing H2 robot host. The interaction mode gives the model wrist RGB, optional fixed-camera RGB and measured robot state. It records each action and its outcome automatically. A separate calibrated mode remains available for earlier experiments.
 
+## Paired Python Cells on LIBERO-PRO
+
+The main development profile uses H2's native `python` and `finish` tools. The model
+writes ordinary Python against `robo`, `memory`, `look` and NumPy. One Cell may
+perform several guarded actions. The controller still checks motion and gripper
+feedback. Only the simulator determines success. A single model runs by default.
+
+Start with an initial state check on an existing H2 host. This command does not call a model.
+
+```sh
+python -m tools.run_rgb results/setup --paired-cells --boot-only \
+  --suite libero_10_swap --task 5 --seed 10 --turns 38
+```
+
+Remove `--boot-only` and use a fresh output directory to run a model episode. Set the
+horizon and reset cost for your host. A Python tool call may contain multiple actions.
+Its budget differs from a cap on model replies. The host enforces a wall time for
+the episode. The separate duplex planner's per-Cell timer does not apply.
+
+* Inputs start with the 256 × 256 agentview and wrist images in that order.
+  LIBERO paired Cells keep the native fixed camera orientation by default.
+  Use `--mirror-agentview` to align left and right with the episode video.
+  RGB, depth, pixel queries and projected marks share that orientation. Wrist images,
+  world axes and saved calibration fits keep their original convention. Use
+  `--legacy-agentview` to explicitly request the native fixed view. Capture calibration
+  frames in the original sensor orientation.
+  The prompt includes their frame IDs and the measured six-dimensional pose.
+* Each subsequent nonterminal Cell returns the current pair, up to five measured
+  transitions and optional stall evidence, followed by any explicit `look` images.
+  The full episode history stays in memory. Variables and functions persist.
+* `--paired-cells` selects dual RGB, guarded segments, M3 trajectory control, body
+  information and motion diagnostics. Depth remains optional. For the calibrated
+  variant supply the [saved calibration inputs](docs/self-calibration.md).
+  Using `--pixel-to-3d` alone instead selects simulator camera metadata.
+* The previous wrist and duplex configurations remain available separately.
+  Pass only one of `--paired-cells` and `--duplex`.
+
+### Optional recovery feedback
+
+Add `--stall-recovery-hint` to `tools.episode` or to `tools.run_rgb --paired-cells`
+to include a short recovery prompt in the existing observation after the second
+consecutive stalled move. It appears once per streak, when a valid motion review
+is available. The initial prompt, tools, views and motion controller stay unchanged.
+
+`observation.recovery.moves` summarizes the two moves in chronological order.
+`hand_xyz_gain_mm` reports the reduction in distance to each move's own XYZ goal.
+When diagnostics are available, `tail_gain_mm` covers only the last `last_ticks`
+control steps. A positive gain can occur while a grasp slips or a door stays
+still. The hint preserves unknown holding feedback. It never schedules a retry.
+The host logs each hint in `events.jsonl` as `stall_recovery_hint`. This experiment
+is off by default.
+
+### Measuring a calibrated RGB-D crop
+
+Pass `--region-measure` to `tools.episode` or to a calibrated
+`tools.run_rgb --paired-cells` episode. Add `--no-heightmap` to isolate
+the measurement tool. The option is off by default.
+
+```python
+frame = robo.observe("agentview")
+region = robo.measure(frame.id, (top, left, bottom, right))
+if region is not None:
+    print(region.center, region.size, region.yaw, len(region.points))
+```
+
+Use original frame pixels with exclusive bottom and right boundaries.
+The optional `z_band=(min_z,max_z)` filters world heights in metres,
+including both endpoints. Fewer than five valid samples returns `None`.
+The tool uses the camera pose saved with the frame and consumes no motion steps.
+
+* `center` and `size` are the midpoint and extent of the 5th to 95th
+  percentiles on each world axis. `points` contains all valid, filtered
+  world XYZ samples as a read-only NumPy array.
+* `yaw` is the principal XY axis in radians from +X, modulo pi in
+  [-pi/2, pi/2). It uses percentile-clipped XY coordinates and returns
+  `None` for degenerate clouds or a principal standard deviation ratio
+  at or below 1.2. It does not prescribe a gripper angle.
+* Background and occluders count. A crop inside a container can measure
+  its rear wall. Compare separate rim crops to estimate an opening.
+  The visible spans alone cannot establish object dimensions or clearance.
+
+### Previewing an action in paired Cells
+
+Use `--world-marks` and `--dry-run-moves` independently or together with
+`tools.episode` or `tools.run_rgb --paired-cells`. Both are off by default.
+For single-point experiments add `--no-heightmap`. The following Cell uses
+both previews and issues no motion.
+
+```python
+fixed = robo.observe("agentview")
+wrist = robo.observe("wrist")
+goal = list(fixed.state.pose6)
+goal[2] += 0.05
+print(look([fixed.id, wrist.id], world=[goal[:3]]))
+check = robo.move(pose=goal, dry_run=True)
+print(check.status, check.ok)
+```
+
+* `look(..., world=[xyz, ...])` projects up to 32 robot-frame points in metres
+  using each saved camera pose. Cyan crosses are drawn over the RGB copy,
+  including points behind visible surfaces. Existing pixel marks are red.
+  The return value is grouped by frame, then by point, in original
+  `(row, col)` coordinates. Points behind the camera or outside the frame
+  return `None`. Cropping hides out-of-crop marks without changing coordinates.
+  Use only calibrated views. The LIBERO launcher uses the same camera setup
+  as `pixel_to_3d`. A custom `bind_rgb` host can supply `camera_reader` with
+  `world_marks=True` and no depth reader for RGB-only projection.
+* `robo.move(..., dry_run=True)` checks one pose or delta from the measured
+  state. The result has `target`, `status` and `ok`. Only `verified` gives
+  `ok=True`. An `ik_unverified` result is inconclusive. `unreachable` is a
+  reach-limit rejection. The check creates no motion transition, consumes
+  zero control steps, and does not advance a simulated robot state.
+  `grip`, `via` and `phases` are unavailable for a preview. Live commands
+  repeat their own checks. Neither preview establishes collision clearance.
+* For a hardware port, supply a reach check for the installed arm, joint
+  limits and tool frame. The LIBERO implementation uses Panda kinematics.
+  Check camera calibration on the actual rig before interpreting overlays.
+
+### Experimental motion planning
+
+[cuRobo setup and limitations](docs/curobo.md) covers optional open-gripper LIBERO planning below the existing Cell API. The default controller is unchanged.
+
+### Comparing motion budget prompts
+
+Use `--no-heightmap` for the calibrated single-point baseline. To test the
+effect of step estimates, keep that flag and add `--motion-budget-hint`.
+These switches work with both `tools.episode` and `tools.run_rgb --paired-cells`.
+The optional hint computes nominal control costs for a 20 cm transfer at two
+speeds and for a transfer with a simultaneous turn. The examples use the same
+trajectory planner as the simulated Panda. Settling, tracking errors and
+contact can change the actual cost. The hint leaves commands, tolerances,
+step limits and stall handling unchanged.
+
+### Replanning a rejected path
+
+With trajectory motion, `robo.move(pose=goal, via=points)` checks the blended
+path against the measured pose and remaining control budget before dispatch.
+A local path rejection returns `t.status == "rejected"`, `t.ok == False`,
+`t.steps == 0` and an explanation in `t.error`. In segmented Cells the rest
+of that Cell cannot move the arm. Inspect the feedback and replan in the next
+Cell, for example by stopping at a sharp turn. Earlier actions in the Cell
+remain committed.
+
+The driver checks the trajectory again using fresh feedback. The harness
+retains the motion lock for lost feedback, driver transport errors and
+interrupted execution. A zero step counter alone cannot establish that a
+command was never dispatched.
+
+### Asynchronous visual critic
+
+For a paired Cell episode use `--model gpt-6-astra --critic-model gpt-6.1-terra`
+with `tools.episode` or `tools.run_rgb --paired-cells`. This optional mode
+excludes the planning advisor. Only the executor can command the robot.
+
+The critic receives the task, initial fixed view, latest fixed and wrist
+views, gripper opening and recent motion statuses. It does not receive
+the executor's code, object identities from the simulator, or a task score.
+It can review changes of gripper command and repeated stalled moves at
+Cell boundaries, with a maximum of three requests per episode. A Cell
+containing multiple actions is reviewed at its final state.
+
+Only a warning reaches `observation.advisor`, with the reviewed frame IDs
+and step. The executor must verify it against the current observations.
+The warning can survive a normal move for up to two feedback cycles.
+Changed grip, a possible slip, lost history, an error or episode end
+invalidates pending feedback. The critic cannot gate or stop an action.
+Log files are `critic_events.jsonl`, `advisor.jsonl` and `advisor_timing.json`.
+Count these additional model calls separately in comparisons.
+
+### Optional visual advisor
+
+Add `--model gpt-6.1-terra --advisor-model gpt-6.3-astra --async-advisor` to a
+live `--paired-cells` command to run the two models concurrently. Only the
+executor has robot tools. The advisor receives a snapshot of the task, paired
+RGB, measured state and recent transitions. It plans at startup and can
+recheck up to twice per episode, starting on the first failed move.
+
+At each Cell boundary the executor receives completed, relevant advice once
+in `observation.advisor`. It continues immediately if no advice is ready.
+A gripper action, possible slip or missing motion history invalidates pending
+advice. Successful motion also invalidates a local recovery suggestion.
+The advisor cannot interrupt a Cell or intervene after `finish`.
+
+Omit `--async-advisor` for the serial comparison. The executor then waits for
+the initial plan and requests a recheck after two consecutive failed moves.
+The episode directory contains `advisor.jsonl` and `advisor_timing.json`.
+Use `combined_policy_s` to compare modes. It includes serial startup advice
+and counts overlapping work only once. Use `result.json`'s `total_wall_s`
+for comparisons that include environment setup.
+
 ## Interaction mode on LIBERO-PRO
+
+For the optional streaming planner, guarded free-flight prefetch and blended waypoints,
+see [Duplex execution](docs/duplex.md). Pass `--duplex` to the RGB launcher in a fresh
+simulation. Existing Cell runs keep their original scheduling by default.
+
+For [six-degree-of-freedom motion](docs/six-dof.md), use the M3 trajectory
+controller or duplex mode. Use `robo.state().pose6` for the measured hand pose.
 
 Install with `python -m pip install -e .` in the existing H2 / PyRUA-Lean environment. The simulator process also needs this package and RPent on its Python path. The launcher uses the host's LIBERO configuration, reset protocol and model access. Start with a fresh output directory for every run.
 
@@ -25,7 +222,7 @@ python -m tools.run_rgb results/dual --suite libero_goal_swap --task 3 --seed 7 
 
 The two new switches are independent. Omit both for the previous wrist-only behavior. Planar experiments and archived stall continuations keep their original inputs.
 
-* `--dual-rgb` sends initial high-resolution RGB in the order **agentview, wrist**. Every subsequent recorded endpoint has two 256 × 256 frames with distinct IDs, the same state and the same timestamp. Both are saved even if the model displays neither. Wrist IDs remain the transition endpoints. `memory.search(frame=id)` accepts either view. M3 still shows wrist evidence on a stall. No depth, intrinsics, extrinsics or object labels enter this interface.
+* `--dual-rgb` sends initial high-resolution RGB in the order **agentview, wrist**. Every subsequent recorded endpoint has two 256 × 256 frames with distinct IDs, the same state and the same timestamp. Both are saved even if the model displays neither. Wrist IDs remain the transition endpoints. `memory.search(frame=id)` accepts either view. M3 still shows wrist evidence on a stall. Depth requires a separate opt-in. Intrinsics, extrinsics and object labels remain hidden.
 * `--segment-cells` enables adaptive motion in M3 and prompts the model to group compatible actions. The model chooses the actions and where to inspect images. The runtime records each action, returns a compact `segment` summary and pauses further commands in that Cell when `t.ok` is false. Reads remain available. A controller fault can disable motion for the episode. The suggested group size of two to four is guidance. Every physics step still counts.
 * `t.ok` is a local continuation check. Motion requires a reached target. A stationary gripper command requires a settled gap, and closing additionally requires `holding is True`. Episode end, an error or no remaining steps stops continuation. While carrying, inspect `holding` separately, including for `move(grip=...)`. A gap can reflect contact with a fixture. Check the image whenever a new decision depends on object motion. Only the environment judges task success.
 * When the environment ends mid-action, the segment includes `terminated`, `truncated` and a `finish` instruction even if the last move has status `not_reached`. Stopping the episode and reaching a commanded pose are independent events.
@@ -42,6 +239,55 @@ if t.after is not None:
 ```
 
 For an embedded H2 host pass `dual_rgb=True` to `install_recorder`, `toolkit_for` and `prompt`. Pass `segment_cells=True, adaptive_motion=True` to both `toolkit_for` and `prompt` with the M3 toolkit and monitored gripper. The launcher verifies initial image order. The simulation example supplies no task-specific motion sequence.
+
+### Optional V2 recovery feedback
+
+The four robot calls and the motion controller are unchanged. The following
+experiment options are off by default. Use a fresh episode with M3,
+`--trajectory-motion --segment-cells --body-description --dual-rgb` to reproduce
+the base controller and camera configuration. The three V2 profiles are cumulative.
+
+| Profile | Add to the preceding profile | What changes |
+| --- | --- | --- |
+| V2.1 | `--motion-diagnostics` | Add measured motion residuals, lag and joint margins |
+| V2.2 | `--embodiment` | Add general guidance about physical contact, clearance and changes to the scene |
+| V2.3 | `--adaptive-memory` | Compare recent interrupted moves with wrist and current global RGB |
+| Extra view | `--recovery-birdview` | Render one overhead RGB image on recovery only |
+
+For the three upgrades, without a third camera, on a host with ten settling steps:
+
+```sh
+python -m tools.run_rgb results/v23 --suite libero_10_task --task 3 --seed 14 \
+  --max-episode-steps 530 --reset-steps-used 10 --memory-mode M3 --trajectory-motion \
+  --segment-cells --dual-rgb --body-description --motion-diagnostics --embodiment --adaptive-memory
+```
+
+**Motion diagnostics.** A measured move carries `t.diagnostic`. With diagnostics
+enabled, gripper actions and missing feedback return `None` in that field. The signed residuals
+point from the measured pose toward the command, in metres and wrapped radians.
+The progress fields give the decrease in position error and maximum requested
+angular error over `recent_ticks`. The 20 Hz trajectory controller uses the last
+five ticks or fewer for a shorter motion. Missing samples produce no gain estimate.
+The nearest joint uses one-based numbering. A failed move, remaining joint margin
+below five degrees or a possible slip generates a compact Cell diagnostic. A drop
+of at least 4 mm in width after a stable grasp indication under an uninterrupted
+close command flags a possible slip. Neither that signal nor a stall proves the
+object's state. No diagnostic commands any motion or overrides the original checks.
+
+**Adaptive feedback.** The runtime summarizes up to three consecutive interrupted
+moves under the same grip command. The first wrist image and latest wrist image
+give the endpoints. With dual RGB enabled, the current fixed view is included.
+The evidence labels the image indices and steps. Empty settled closes and possible
+slips also trigger feedback. A gripper action, changed grip command or successful
+move breaks an interrupted series. The runtime discards pending evidence when
+the episode ends. No cross-episode retrieval or task-specific program is loaded.
+
+**Overhead ablation.** The optional camera uses the LIBERO scene's `birdview`
+renderer at 256 × 256, only when emitting recovery feedback. It consumes no
+physics steps. It adds an image to the model input and requires another physical
+view for real deployment. The camera does not add a frame to the wrist and
+agentview memory. For a two-camera comparison leave this flag off. The experiment
+does not enable depth, camera matrices, point clouds, SAM, VLA or task skills.
 
 ### Paired XY alignment
 
@@ -94,11 +340,87 @@ Set `--reset-steps-used` to the actual settling cost in the host. This reduces t
 
 Fresh LIBERO RGB episodes in M1, M2 and M3 use the measured Panda finger gap for `robo.gripper(1)` (close) and `robo.gripper(-1)` (open). One call records a single transition. Every physical step counts against the budget. The adapter stops when three consecutive gap readings span at most 0.5 mm, after 20 steps, at the remaining budget or on episode end, whichever comes first. The trace stores these readings in `gripper_progress.gaps_m`.
 
+* In paired Cells, `--confirm-open` additionally requires all three stable readings to be at least 70 mm for a stationary open command. This Panda-specific threshold prevents a stationary grasp width at the start of release from counting as open. An incomplete opening at the cap returns `settle_timeout`. The option can consume more steps and leaves close commands and moving grip commands unchanged. The first logged frame records the option when enabled.
 * Check `settled`, `opening_m`, `holding` and `control_steps_left`. A settled grip has status `commanded`. The gap can indicate an obstruction, including a fixed surface. Confirm that the intended object follows the hand using wrist RGB.
 * If the gap keeps changing until the step cap, `settle_timeout` pauses motion for the rest of the Cell. M2 and M3 return paired observations when budget remains. With zero steps left, a fresh gripper request returns `no_steps` and leaves the last command unchanged.
 * The first recorded frame identifies the gripper profile for stall replay. Older archives keep their original fixed-duration grip. Bare `bind_rgb` integrations retain the host's own gripper behavior.
 
-The policy receives RGB and robot state without depth, camera intrinsics or a camera-to-robot transform. Physical deployment still requires a consistent end-effector frame, measured finger width, robot-specific motion limits and stop handling. Validate timing and gap thresholds on the target controller.
+By default the policy receives RGB and robot state without depth, camera intrinsics or a camera-to-robot transform. Physical deployment still requires a consistent end-effector frame, measured finger width, robot-specific motion limits and stop handling. Validate timing and gap thresholds on the target controller.
+
+### Optional aligned depth
+
+Add `--aligned-depth` to a fresh episode for metric depth on each enabled view. Leave it
+off for the original RGB-only prompt, observations and renderer. The four robot calls,
+control loop and initial high-resolution RGB previews stay the same.
+
+```python
+f = robo.observe("wrist")
+z_m = f.depth[128, 128]
+saved = memory.read(frame=f.id)
+print(saved.depth.shape, saved.rgb.shape, z_m)
+```
+
+`f.depth` is a read-only float32 array on the same 256 × 256 grid as `f.rgb`. Use
+`[row, column]` in the original frame, before any display crop or zoom. Values are
+metres along that camera's optical axis. Missing samples are NaN. A depth value alone
+does not give a gripper displacement. The policy chooses end-effector commands and
+the controller drives the arm. The policy receives no world coordinates from pixels.
+
+The simulator converts its depth buffer with the near and far clipping distances and
+flips both RGB and depth vertically. It saves aligned depth for each recorded view.
+Each access to the depth property logs a `depth_read` event with frame, camera,
+step and Cell. Repeated indexing of a cached array generates no further events.
+This is ideal simulated depth. A hardware adapter would need registered RGB-D images,
+matching timestamps, metric units and invalid-sample handling.
+
+For a custom host, call `configure_depth(env_server, True)` before environment creation
+and set `aligned_depth=True` on `install_recorder`, `toolkit_for` and `prompt`.
+
+### Optional calibrated pixel conversion
+
+`--pixel-to-3d` enables aligned depth and calibrated measurements. Use it with a saved
+or live frame from either enabled camera.
+
+```python
+f = robo.observe("wrist")
+xyz_m = robo.pixel_to_3d(f.id, (120, 137))
+print(xyz_m)
+```
+
+The input is a zero-based integer (row, column) on the original 256 × 256 RGB grid.
+The result is the visible surface point in the world frame used by `robo.move`,
+in metres. Missing depth returns `None`. Unknown frame IDs and invalid indices
+raise an error. The call never moves the arm or selects a grasp point.
+
+The recorder keeps a copy of the intrinsics and camera-to-world transform per
+camera and step. Reading an old wrist frame uses the wrist pose at capture time.
+The point may be stale if the scene has changed. The policy receives no matrices
+or object poses. Each query logs its pixel, frame, step, view, depth and result
+as a `pixel_to_3d` event, separately from direct `f.depth` reads.
+
+To inspect a rim or divider in a Python Cell, centre a top view on a measured point.
+
+```python
+if xyz_m is not None:
+    h = robo.heightmap(f.id, xyz_m[:2], n=41, cell_m=.01)
+    print(h)
+    print(h.xy(20, 20), h.z[20, 20])
+```
+
+Rows increase along world X and columns along world Y. Choose an odd grid width
+from 3 to 81. Each cell stores the highest observed world Z in metres from that
+single frame. `h.xy(row, col)` gives the cell centre even if depth is missing.
+The printed symbols use the 5th to 95th percentile range for contrast.
+`h.z` retains the original measurements. Unknown cells (`?` or NaN) can be
+occluded. Low readings alone cannot establish clearance. Recheck after motion
+or from another calibrated view. This calculation uses only the recorded
+depth and pose, issues no robot commands, and logs a compact `heightmap` event.
+
+For a custom LIBERO host, enable both `aligned_depth=True` and `pixel_to_3d=True`
+on the recorder, toolkit and prompt. On hardware this mode needs registered
+metric depth, calibrated intrinsics and a camera-to-motion-frame transform
+at exposure time. For an eye-in-hand camera this includes hand-eye calibration
+and synchronized robot poses. The RGB-only and depth-only profiles remain available.
 
 ### Optional Panda body description
 
@@ -114,6 +436,23 @@ With the option enabled, `robo.state()`, `robo.observe().state` and `memory.read
 The dimensions use the stock robosuite Panda MJCF and finger collision mesh. The hand-to-grip offset is 97 mm, nominal maximum opening is 80 mm, and the tip reaches about 9 mm past the grip point. The adapter derives both axes from the current hand quaternion on each state read. No additional observation, camera calibration, motion, new robot call or task-specific instruction is required. Other robot models need a verified tool frame, geometry and angle convention.
 
 When embedding the adapter, pass `describe_body=True` to both `libero_rgb.toolkit_for` and `libero_rgb.prompt`.
+
+### Optional Panda model in memory
+
+Add `--robot-model` to a fresh RGB run to enable `body = memory.robot_model()`.
+The host parses the installed robosuite Panda arm and gripper MJCF once. Each read returns an independent
+copy of the kinematics and logs a `robot_model_read` event with the Cell number. The prompt requests one
+read in the first Cell. The variable persists throughout the episode. Current joint readings still come
+from `robo.state()`. This option adds no motion, images, scene data or camera calibration.
+
+Each transform uses parent-relative `xyz` in metres and a normalized `xyzw` quaternion. The chain runs from
+link0 through `arm` in joint order, then `hand`, `mount`, `eef` and `grip_site`. Both `fingers` start at the
+mount, with nested `tip` and then `pad` transforms. Apply the fixed transform before each local joint
+rotation (arm, radians) or translation (fingers, metres). The pad box uses half sizes. This adapter
+targets the stock Panda asset hierarchy and excludes meshes, scene state and dynamics.
+
+For an embedded host, set `robot_model=True` on both `libero_rgb.toolkit_for` and `libero_rgb.prompt`.
+Leave the option off to reproduce the previous prompt and Memory interface.
 
 ### Optional M3 motion monitoring
 
@@ -133,7 +472,7 @@ For other backends, `StallDetector` accepts absolute errors sampled at consisten
 
 ### Trajectory tracking on the LIBERO Panda
 
-For fresh M3 episodes, `--trajectory-motion` enables trajectory tracking and the adaptive motion features below. To reproduce the previous controller, replace it with `--adaptive-motion`. The two modes use the same prompt, four robot calls, measured hand axes when enabled, stationary gripper logic and episode memory.
+For fresh M3 episodes, `--trajectory-motion` enables trajectory tracking and the adaptive motion features below. To reproduce the previous controller, replace it with `--adaptive-motion`. Both modes use four robot calls, measured hand axes when enabled, stationary gripper logic and episode memory. The trajectory prompt also describes full hand orientation.
 
 ```sh
 python -m tools.run_rgb results/upper-tracked --suite libero_goal_swap --task 3 --seed 7 \
@@ -142,7 +481,7 @@ python -m tools.run_rgb results/upper-tracked --suite libero_goal_swap --task 3 
 
 The example allows 290 control steps. For a separate 500-step diagnostic on a host that spends 10 steps settling, use a fresh output directory and set `--max-episode-steps 510`. Keep the seed, budget and model fixed when comparing controllers. An embedding host should pass `memory_mode="M3", adaptive_motion=True, trajectory_motion=True` to `libero_rgb.toolkit_for` and `adaptive_motion=True` to `libero_rgb.prompt`.
 
-* A single `robo.move()` plans a straight line for the grasp point. Translation and the requested pitch and yaw share a trapezoidal speed profile with triangular ramps on short motions. The planner uses the shorter angular differences across ±π. It retains H2's projected angles, with no roll argument.
+* A single `robo.move()` plans a straight line for the grasp point. Translation and rotation share a trapezoidal speed profile with triangular ramps on short motions. Five-value moves keep H2's projected pitch and yaw. Six-value moves track the full hand rotation along the shortest arc. Pass `six_dof=True` to `libero_rgb.prompt` when embedding this controller.
 * At `speed=1` the reference rates are at most 0.23 m/s and 1.45 rad/s, with a nominal 0.22 s ramp. The ratio scales both rates. These are planned rates. Actual motion depends on tracking, contact and load.
 * The adapter reads measured pose every 50 ms of simulation time. Velocity and acceleration feedforward, measured velocity damping and a bounded correction for small residual errors track the reference. Each action uses the H2 driver's cancellable recorded step. The tracker respects the remaining budget, the per-call limit of 150 steps, termination and truncation. IK still checks only the endpoint. A straight path can intersect an obstacle.
 * The tracker compares progress along the lag direction for translation and rotation separately. Five consecutive slow samples outside the tracking limits can return `stalled` and pause movement for that Cell. Slow motion under contact can trigger this early return even if the previous servo would eventually reach the target. Check the measured outcome before retrying.
@@ -223,7 +562,7 @@ The runner replays numeric requests through the simulator, checking the measured
 | --- | --- |
 | `f = robo.observe("wrist")` or `robo.observe("agentview")` with dual RGB | Frame with `f.id`, `f.camera`, `f.rgb`, `f.time_s` and `f.state`, without displaying it |
 | `robo.state()` | Current recorded end-effector pose, arm joints when available, finger positions, opening and episode flags |
-| `robo.move(pose=[x,y,z])` or `robo.move(delta=[dx,dy,dz])` | Absolute target or offset from the measured pose, in world metres. Append pitch and yaw in radians for orientation control |
+| `robo.move(pose=[x,y,z])` or `robo.move(delta=[dx,dy,dz])` | Absolute target or offset in world metres. Append pitch and yaw for legacy control. [Six-value moves](docs/six-dof.md) use absolute pitch, yaw, roll for poses and a hand-frame rotation vector for deltas. |
 | `robo.gripper(1)` or `robo.gripper(-1)` | Independent close or open command. Later moves hold the last issued command |
 | `memory.read()`, `memory.read(i)`, `memory.read(frame=id)` | Last transition, indexed transition or original frame |
 | `memory.search(frame=None, action=None, since=None, until=None)` | Transitions matching an endpoint, action and inclusive time interval in episode seconds |
@@ -245,7 +584,7 @@ H2 checks planar travel and handles the servo. The binding checks finite targets
 ### Host integration
 
 * For an existing cells host, call `bind_rgb(self)` once after initialization with the reset gripper command (open by default). The binding reads wrist RGB and proprioception by default. It inherits the host's persistent variables, Python restrictions, turn and episode budgets, and context management. A fresh toolkit and workspace isolate each episode. Use `memory.model_state` for model-written estimates and task progress.
-* To disable depth rendering and world-map generation at source, the launcher calls `libero_rgb.disable_depth` in the environment server and `install_recorder` before host boot. These hooks target the H2 RPent interfaces and run in separate, single-episode processes. The recorder rejects unexpected depth buffers. Only the simulator service starts.
+* The launcher calls `libero_rgb.configure_depth` in the environment server and `install_recorder` before host boot. These hooks target the H2 RPent interfaces and run in separate, single-episode processes. The RGB-only recorder rejects unexpected depth buffers. Both profiles omit world-map generation. Only the simulator service starts.
 * `libero_rgb.toolkit_for` records frames, actions and memory access in `events.jsonl`. Join frame state steps to `wrist.png/NN.png` or `agentview.png/NN.png` by camera. Each enabled camera supplies a 1024-pixel initial image. Cell observations use 256-pixel images, shown on demand. Native execution data remains in `calls.jsonl` and `result.json`. The host's evaluation video is separate from policy input.
 * This mode targets the LIBERO Panda controller. Hardware-specific workspace limits, fault handling and validation remain the responsibility of a real robot adapter.
 

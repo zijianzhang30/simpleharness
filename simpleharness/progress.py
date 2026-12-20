@@ -12,6 +12,7 @@ GAIN_CAPS = (.002, .01, .01)  # metres, pitch radians, yaw radians
 GRIP_LIMIT = 20
 GAP_WINDOW = 3
 SETTLE_SPREAD = .0005  # metres, tighter than the in-motion holding estimate
+PANDA_OPEN_GAP = .070  # metres, same threshold as the open-jaw holding estimate
 
 
 def _errors(raw, xyz, pitch, yaw):
@@ -105,8 +106,11 @@ def stable_gap(gaps, spread=.001):
             and max(gaps) - min(gaps) <= spread)
 
 
-def gripper_settled(samples):
-    return stable_gap(samples[-GAP_WINDOW:], SETTLE_SPREAD)
+def gripper_settled(samples, *, require_open=False):
+    window = samples[-GAP_WINDOW:]
+    # The first few readings after a reversal can still be the old grasp width.
+    return (stable_gap(window, SETTLE_SPREAD)
+            and (not require_open or min(window) >= PANDA_OPEN_GAP))
 
 
 def estimate_holding(command, gaps):
@@ -114,7 +118,7 @@ def estimate_holding(command, gaps):
     if not stable_gap(gaps):
         return None
     if command == -1:
-        return False if min(gaps) >= .07 else None
+        return False if min(gaps) >= PANDA_OPEN_GAP else None
     if max(gaps) <= .003:
         return False
     if min(gaps) >= .004 and max(gaps) <= .07:
@@ -125,11 +129,12 @@ def estimate_holding(command, gaps):
 class GripperMonitor:
     """Run bounded single ticks inside one H2 set_gripper call and one ledger entry."""
 
-    def __init__(self, primitives):
+    def __init__(self, primitives, *, confirm_open=False):
         original = primitives.set_gripper
         if getattr(original, "_gap_checked", False):
             raise ValueError("gripper monitor already installed")
         self.samples = None
+        self.confirm_open = confirm_open
 
         @wraps(original)
         def monitored(driver, *, gripper=-1., steps=5):
@@ -151,12 +156,16 @@ class GripperMonitor:
                 # H2's typed receipt drops custom status and interruption fields.
                 if result.get("error") or result.get("interrupted") or result.get("status"):
                     raise RuntimeError("gripper control interrupted")
-                if result.get("terminated") or result.get("truncated") or gripper_settled(self.samples):
+                if (result.get("terminated") or result.get("truncated")
+                        or self.settled(gripper, self.samples)):
                     break
             return dict(result, steps=len(self.samples))
 
         monitored._gap_checked = True
         primitives.set_gripper = monitored
+
+    def settled(self, command, samples):
+        return gripper_settled(samples, require_open=self.confirm_open and command == -1)
 
     def drive(self, robot, command, remaining):
         limit = GRIP_LIMIT if remaining is None else min(GRIP_LIMIT, remaining)
@@ -179,6 +188,9 @@ class ProgressMonitor:
         if trajectory and not adaptive:
             raise ValueError("trajectory tracking requires adaptive motion")
         self.trajectory = trajectory
+        self.via = ()
+        self.hand_angles = None
+        self.reference = None
         original = primitives.move_pose
         if getattr(original, "_progress_checked", False):
             raise ValueError("progress monitor already installed")
@@ -201,8 +213,13 @@ class ProgressMonitor:
             if not driver._recording:
                 raise RuntimeError("M3 requires H2's per-step recording")
             if self.trajectory:
-                from .trajectory import track
-                result, self.samples = track(driver, xyz, max_steps=min(150, int(max_steps)), **kwargs)
+                from .trajectory import track, track_turn
+                tracker = track
+                if getattr(self.reference, "replan", None) is not None:
+                    tracker = track_turn
+                    kwargs["gaps"] = self.gaps
+                result, self.samples = tracker(driver, xyz, via=self.via, hand_angles=self.hand_angles,
+                                               reference=self.reference, max_steps=min(150, int(max_steps)), **kwargs)
                 return result
             tolerances = (kwargs.get("tol", .012),) + (kwargs.get("ori_tol", .05),) * 2
             args = xyz, kwargs.get("target_pitch"), kwargs.get("target_yaw")

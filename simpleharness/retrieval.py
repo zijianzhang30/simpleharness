@@ -4,6 +4,20 @@ from math import dist
 
 import numpy as np
 
+_INTERRUPTED = {"stalled", "not_reached", "blocked", "step_limit"}
+
+
+def _recent(history):
+    """At most three contiguous unsuccessful moves under the same grip command."""
+    selected = [history[-1]]
+    for prior in reversed(history[-3:-1]):
+        if (prior.action != "move" or prior.status not in _INTERRUPTED
+                or prior.after != selected[-1].before or prior.error or not prior.steps
+                or prior.gripper_command != selected[-1].gripper_command):
+            break
+        selected.append(prior)
+    return tuple(reversed(selected))
+
 
 def _planned(t, frames):
     p = frames[t.before].state.eef_pos
@@ -46,6 +60,10 @@ def _summary(t, frames):
                    error_m=t.error_m, actual_rotation_xyzw=t.actual_rotation)
         if len(t.target) == 5:
             row["target_pitch_yaw_rad"] = t.target[3:]
+        elif len(t.target) == 6:
+            row["target_pitch_yaw_roll_rad"] = t.target[3:]
+            row["orientation_error_rad"] = t.orientation_error_rad
+            row["orientation_tolerance_rad"] = t.orientation_tolerance_rad
     else:
         row.update(command=t.gripper_command, opening_before_m=state.gripper_opening,
                    opening_delta_m=t.opening_delta)
@@ -57,10 +75,16 @@ def _summary(t, frames):
 class Retrieval:
     """Hold at most one event until H2 assembles the Cell's final feedback."""
 
-    def __init__(self, mode):
+    def __init__(self, mode, *, adaptive=False, birdview=None):
         if mode not in ("M1", "M2", "M3"):
             raise ValueError("memory_mode must be M1, M2 or M3")
         self.mode = mode
+        self.adaptive = adaptive
+        self.birdview = birdview
+        if adaptive and mode == "M1":
+            raise ValueError("adaptive memory requires active retrieval")
+        if birdview is not None and not adaptive:
+            raise ValueError("recovery view requires adaptive memory")
         self.pending = None
 
     def observe(self, history, frames):
@@ -69,6 +93,15 @@ class Retrieval:
             self.pending = None
             return
         match = _select(history, frames)
+        if self.adaptive:
+            self.pending = None
+            if t.action == "move" and t.status in _INTERRUPTED and t.steps and not t.error:
+                match = (t.status, _recent(history))
+            elif getattr(getattr(t, "diagnostic", None), "possible_slip", False):
+                match = ("possible_slip", (t,))
+            elif (t.action == "gripper" and t.gripper_command == 1
+                  and getattr(t, "settled", False) and t.holding is False):
+                match = ("empty_close", (t,))
         if match:
             reason, selected = match
             self.pending = (reason, selected, frames)
@@ -80,6 +113,16 @@ class Retrieval:
         reason, selected, frames = self.pending
         self.pending = None
         ids = list(dict.fromkeys(i for t in selected for i in (t.before, t.after)))
+        views = {}
+        last = selected[-1]
+        step = frames[last.after].state.step
+        if self.adaptive:
+            # Summarize intermediate attempts numerically. Show only the endpoints.
+            ids = list(dict.fromkeys([selected[0].before, last.after]))
+            paired = next((i for i, f in frames.items()
+                           if f.camera == "agentview" and f.state.step == step), None)
+            if paired is not None:
+                ids.append(paired)
         positions, added = {}, []
         if self.mode != "M1":
             for i in ids:
@@ -91,11 +134,28 @@ class Retrieval:
                     displayed.append(rgb)
                     added.append(i)
                 positions[str(i)] = position
+                if self.adaptive:
+                    f = frames[i]
+                    views[str(position)] = dict(camera=f.camera, step=f.state.step, frame=i)
+            if self.birdview is not None:
+                try:
+                    top = np.asarray(self.birdview(step))
+                    if top.dtype != np.uint8 or top.shape != frames[last.after].rgb.shape:
+                        raise ValueError("invalid birdview")
+                except (RuntimeError, ValueError, KeyError, OSError) as exc:
+                    record(dict(event="birdview_unavailable", error=type(exc).__name__))
+                else:
+                    views[str(len(displayed))] = dict(camera="birdview", step=step)
+                    displayed.append(top)
         event = dict(event="retrieval", mode=self.mode, reason=reason, latest_transition=self.latest,
                      transitions=[t.id for t in selected], frames=ids, added=added,
                      image_indices=positions, provided=self.mode != "M1")
+        context = {}
+        if self.adaptive:
+            context = dict(views_by_image_index=views, attempt_steps=sum(t.steps or 0 for t in selected))
+            event.update(context)
         record(event)
         if self.mode != "M1":
             return dict(reason=reason, latest_transition=self.latest, frame_to_image_index_zero_based=positions,
-                        history=[_summary(t, frames) for t in selected])
+                        history=[_summary(t, frames) for t in selected], **context)
         return None

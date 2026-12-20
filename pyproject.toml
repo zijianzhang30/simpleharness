@@ -12,3 +12,6 @@ dependencies = ["numpy>=1.24"]
 
 [tool.setuptools]
 packages = ["simpleharness"]
+
+[tool.setuptools.package-data]
+simpleharness = ["r5_hand.json", "r5_body.json"]

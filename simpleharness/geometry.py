@@ -12,6 +12,7 @@ class Camera:
     camera_to_world: np.ndarray
     width: int
     height: int
+    mirror_columns: bool = False
 
     def __post_init__(self):
         k = np.array(self.intrinsics, dtype=float, copy=True)
@@ -43,9 +44,17 @@ class Camera:
             raise ValueError("pixel is outside its source image")
         return row, col
 
+    @property
+    def raster_intrinsics(self):
+        """Project to displayed pixels while preserving the physical camera calibration."""
+        if not self.mirror_columns:
+            return self.intrinsics
+        reflect = np.array([[-1, 0, self.width - 1], [0, 1, 0], [0, 0, 1]])
+        return reflect @ self.intrinsics
+
     def ray(self, pixel):
         row, col = self.check_pixel(pixel)
-        return np.linalg.solve(self.intrinsics, (col, row, 1))
+        return np.linalg.solve(self.raster_intrinsics, (col, row, 1))
 
     def back_project(self, pixel, depth_m):
         depth_m = float(depth_m)
@@ -58,7 +67,7 @@ class Camera:
         point = np.linalg.solve(self.camera_to_world, np.r_[xyz, 1])[:3]
         if point[2] <= 0:
             raise ValueError("point is behind the camera")
-        image = self.intrinsics @ point
+        image = self.raster_intrinsics @ point
         return float(image[1] / image[2]), float(image[0] / image[2]), float(point[2])
 
 
