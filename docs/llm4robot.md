@@ -1,5 +1,31 @@
 # Running SimpleHarness on the December LLM4Robot-Bench layouts
 
+For L3-02 comparisons, follow the [shared nut protocol](llm4robot-nut.md).
+The development default uses 1.5 mm engagement, `studmax` and 120 motion decisions.
+Report the original release separately.
+
+## Task skills in the five bimanual comparisons
+
+The 2026-12-20 comparison covers L1-04, L2-01, L2-02, L3-02 and L3-03.
+Each method has five slots per task. A task skill means guidance from earlier
+attempts, such as a task note, a saved program or a learned operator.
+
+| Method | Task skills | Evidence |
+|---|---|---|
+| SimpleHarness | Off | Use the general harness without an external task skill or fixed program. |
+| PyRUA-Lean | Off | Leave `PYRUALEAN_SKILL_FILE` unset and check that the episode has no `stage2_skill`. |
+| HexaShell | Off | Leave `EVOHARNESS_HEXA_TASK_SKILL` and `R5_CONTINUAL_OPERATOR` unset. Check that both `card.skill` and `settings.skills` are false in the HexaShell result. |
+| ASPIRE System 2 | CaP experience allowed | Count archived CaP observations in the prompt as a skill. Record tool-only runs and unverified historical prompts separately. |
+
+The ASPIRE adapter supplies fixed CaP observations for the nut and stacked
+books. It does not update a skill library between trials. In the local
+workspace, use `runs/hexashell-noskill-20261220/comparison.md` for the
+post-hoc rotation and detachment endpoint on L3-02. The adjacent `report.md`
+and `slots.csv` keep the native outcomes. The earlier bimanual table includes
+16 HexaShell runs with task notes. The revised table excludes those runs
+and uses the shared 1.5 mm nut cohort. Reused trials have different budgets
+and initial conditions, recorded per trial where known.
+
 This adapter uses a model client and a simulation host. The host runs Isaac Sim,
 the R5 controller and the native task evaluator. The client uses the existing
 SimpleHarness CodexPlanner and an isolated experiment profile. Model credentials

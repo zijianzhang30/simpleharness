@@ -92,7 +92,8 @@ class Stroke:
         reach = Reach(state,self.arm)
         frame = self.frame(state)
         reason = 'decision_budget'
-        for count in range(1,min(12,60-state['decisions'])+1):
+        remaining = state.get('max_decisions', 60) - state['decisions']
+        for count in range(1,min(12,remaining)+1):
             peak = 0.
             reach.joints = self.active.joints
             margin = float(2.5-max(abs(reach.joints)))

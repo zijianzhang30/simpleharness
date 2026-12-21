@@ -101,7 +101,15 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
                         help="stream validated actions, prefetch free flights, blend explicit via points")
     parser.add_argument("--no-prefetch", action="store_true", help="disable speculative planning in duplex")
     parser.add_argument("--no-stream", action="store_true", help="wait for full plans in duplex")
+    parser.add_argument('--shared-harness',action='store_true',help='Use shared-v1 on a fresh LIBERO-Pro episode')
     args = parser.parse_args(argv)
+    if args.shared_harness:
+        if args.paired_cells or args.duplex or args.planar or args.from_stall:
+            parser.error('Choose a single execution loop')
+        args.dual_rgb = args.trajectory_motion = True
+        args.memory_mode = 'M3'
+        host.CARD_IMAGES = ('agentview.png','wrist.png')
+        args.pixel_to_3d = args.pixel_to_3d or args.aligned_depth or bool(args.agentview_fit)
     if args.motion_budget_hint and not args.paired_cells:
         parser.error("--motion-budget-hint requires --paired-cells")
     if args.stall_recovery_hint and not args.paired_cells:
@@ -117,8 +125,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     if args.async_advisor and not args.advisor_model:
         parser.error("--async-advisor requires --advisor-model")
     if fixed_camera is not None:
-        if not args.paired_cells or args.agentview_fit:
-            parser.error("a saved camera requires --paired-cells without a new fit")
+        if not (args.paired_cells or args.shared_harness) or args.agentview_fit:
+            parser.error("a saved camera requires paired Cells or shared mode without a new fit")
         args.pixel_to_3d = True
     if args.mirror_agentview and not args.paired_cells:
         parser.error("--mirror-agentview requires --paired-cells")
@@ -200,6 +208,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
         parser.error("--reset-steps-used must be non-negative and below the horizon")
     budget = args.max_episode_steps - args.reset_steps_used
     cell = host.cell_from_args(args)
+    if args.shared_harness and cell.libero_type != 'pro':
+        parser.error('The shared LIBERO adapter expects LIBERO-Pro')
     if args.planar:
         from tools.planar import STARTS, STEPS, install_planar
         if (args.boot_only or args.from_stall or args.memory_mode != "M3" or budget < 85 + STEPS
@@ -322,6 +332,11 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
             stop_all(toolkit, daemons)
         return
 
+    if args.shared_harness:
+        from tools.aligned.libero import run_episode
+        source = 'checked_fit' if fixed is not None else ('simulator' if args.pixel_to_3d else 'rgb_only')
+        print(json.dumps(run_episode(play,host,cell,args,budget,source,codex_bin)))
+        return
     if args.duplex:
         from tools.duplex_libero import run_episode
         result = run_episode(play, host, cell, args, build_prompt)

@@ -89,6 +89,15 @@ def trial_config(task, seed=None):
     if not full and not 73000 <= seed <= 73004:
         raise ValueError('Choose a development seed with an archived reset (73000-73004)')
     flags = policy_flags(seed)
+    if os.environ.get('SH_HARNESS'):
+        if os.environ['SH_HARNESS'] != 'shared-v1' or os.environ.get('R5_STAGE') != 'I':
+            raise ValueError('Use SH_HARNESS=shared-v1 with R5_STAGE=I')
+        flags += ' SH_HARNESS=shared-v1'
+    if 'R5_MAX_DECISIONS' in os.environ or task == 'L3-02':
+        decisions = int(os.environ.get('R5_MAX_DECISIONS', '120'))
+        if decisions not in (60, 120):
+            raise ValueError('R5_MAX_DECISIONS must be 60 or 120')
+        flags += f' R5_MAX_DECISIONS={decisions}'
     if 'R5_POLICY_TURNS' in os.environ:
         flags += f' R5_POLICY_TURNS={policy_turns()}'
     if 'R5_POLICY_SECONDS' in os.environ:

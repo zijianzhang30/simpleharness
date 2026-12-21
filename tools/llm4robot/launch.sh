@@ -4,7 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 base=$(dirname "$PWD")
 export PYRUALEAN_JOB_ROOT="$PWD" PYRUALEAN_R5_SOURCE_DIR="$PWD/tools/llm4robot"
-export PYRUALEAN_SEED="${R5_DEV_SEED:-73000}" PYRUALEAN_MAX_DECISIONS=60 PYRUALEAN_USE_SERVER_PROXY=0
+default_decisions=60
+if [[ ${R5_SUITE:-december} == original16 || $1 == L3-02 ]]; then default_decisions=120; fi
+export PYRUALEAN_SEED="${R5_DEV_SEED:-73000}" PYRUALEAN_MAX_DECISIONS="${R5_MAX_DECISIONS:-$default_decisions}" PYRUALEAN_USE_SERVER_PROXY=0
+[[ $PYRUALEAN_MAX_DECISIONS == 60 || $PYRUALEAN_MAX_DECISIONS == 120 ]] || exit 2
 export PYRUALEAN_MODEL=gpt-6.2-sol PYRUALEAN_REASONING=high
 export PYRUALEAN_CODEX_BIN="$base/pyrua_lean/deps/codex-0.171.0/node_modules/.bin/codex"
 export R5_REFERENCE="$base/llm4robot-continual-20261206"
@@ -17,6 +20,13 @@ if [[ ${R5_SUITE:-december} == original16 ]]; then
     # Use the installed release, including the original marker scene. Retain
     # the pinned launcher's GPU locks, dependency setup and episode logging.
     [[ $1 =~ ^(L1-0[1-5]|L2-0[1-7]|L3-0[1-4])$ ]] || exit 2
+    # A running legacy queue can reach a slot already assigned to another
+    # controller. Refuse a second simulation, including a transport retry.
+    reservation="$PWD/runs/reservations/${1}_${2%-retry}"
+    if [[ $2 =~ ^[a-z0-9-]+$ && -s $reservation ]]; then
+        echo "Episode managed by another queue. See $reservation" >&2
+        exit 75
+    fi
     [[ $PYRUALEAN_SEED == 0 && ${R5_CONTACT_PROFILE:-} == stock && ${R5_NUT_START:-} == original ]] || exit 2
     [[ $(sha256sum "$launcher" | cut -d' ' -f1) == d45bfdb300a9e96aebe0ffe40a56aaa8b70e3a622b3cc37f125f00def1c1d254 ]] || {
         echo "Review the updated upstream launcher's task selection before use" >&2

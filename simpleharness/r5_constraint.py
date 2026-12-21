@@ -95,7 +95,7 @@ def bind_constraint(robo, geometry, log):
             return None,[],dict(info,reason=str(exc))
         info.update(deg=float(turn.deg),tolerance_m=turn.tol)
         for n in (1,2,4,8,16):
-            if state['decisions']+n > 60:
+            if state['decisions']+n > state.get('max_decisions', 60):
                 return turn,[],dict(info,reason='decision_budget')
             poses,peak,reason = turn.sample(n,geometry,state,arm)
             if n==1:

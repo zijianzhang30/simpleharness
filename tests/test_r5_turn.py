@@ -50,6 +50,13 @@ class TurnTests(unittest.TestCase):
         self.assertFalse(self.stroke()['ok'])
         self.assertFalse(self.calls)
 
+    def test_extended_motion_budget(self):
+        self.s.update(decisions=60, max_decisions=120)
+        self.assertTrue(self.stroke(False)['passed'])
+        self.s['decisions'] = 119
+        self.assertFalse(self.stroke()['ok'])
+        self.assertFalse(self.calls)
+
     def test_follows_reference(self):
         p,q = Reach(self.s,'left').arc(self.line['pivot'],self.line['axis'],32,.0006)
         dr = rotation([0,0,1],.004)

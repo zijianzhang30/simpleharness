@@ -1,5 +1,11 @@
 # SimpleHarness
 
+[统一执行与验证记录](docs/shared-harness.md) · LLM4Robot-Bench / RoboTwin / RoboDojo / LIBERO-Pro · LLM4Robot 真机只读观测
+
+LLM4Robot-Bench · [运行说明](docs/llm4robot.md) · [L3-02 拧螺母统一设置和计分](docs/llm4robot-nut.md)
+
+RoboTwin 2.0 · [六项双臂任务结果与 50 题无 Skill 评测](docs/robotwin.md) · [通用操作反馈与自标定](docs/manipulation.md)
+
 SimpleHarness runs persistent Python cells on an existing H2 robot host. The interaction mode gives the model wrist RGB, optional fixed-camera RGB and measured robot state. It records each action and its outcome automatically. A separate calibrated mode remains available for earlier experiments.
 
 ## Paired Python Cells on LIBERO-PRO

@@ -56,6 +56,12 @@ class RouteTests(unittest.TestCase):
 
 class ProfileTests(unittest.TestCase):
     def test_shared_guide_and_no_task_hints(self):
+        self.check_guide(60, 40)
+
+    def test_extended_policy_budget(self):
+        self.check_guide(120, 80)
+
+    def check_guide(self, decisions, turns):
         from dataclasses import make_dataclass
         import io
         import os
@@ -70,10 +76,10 @@ class ProfileTests(unittest.TestCase):
 
         prompts = []
         env = dict(R5_PRECISION='1', R5_GRIP='1', R5_ZERO_SHOT='1', R5_OVERVIEW='mock')
-        with patch.dict(os.environ, env):
+        with patch.dict(os.environ, dict(env, R5_POLICY_TURNS=str(turns))):
             for task in ['L3-02','L3-03','L2-05']:
                 with tempfile.TemporaryDirectory() as tmp:
-                    args = SimpleNamespace(model=r5.MODEL, reasoning='high', max_decisions=60,
+                    args = SimpleNamespace(model=r5.MODEL, reasoning='high', max_decisions=decisions,
                                            output=Path(tmp), task=task)
                     backend = SimpleNamespace(cameras=[], episode_over=lambda:False, instruction=task)
                     with patch.object(r5,'worker',return_value=MagicMock()), \
@@ -87,6 +93,10 @@ class ProfileTests(unittest.TestCase):
                     self.assertTrue(result['zero_shot'] and result['grip_feedback'])
                     self.assertFalse(result['task_guidance'])
                     self.assertEqual(packet['packet']['instruction'],task)
+                    self.assertEqual(packet['packet']['turns_left'], turns)
+                    self.assertEqual(packet['packet']['state']['max_decisions'], decisions)
+                    self.assertEqual(result['max_decisions'], decisions)
+                    self.assertIn(f'Up to {turns} Cells, {decisions} motion', packet['prompt'])
                     prompts.append(packet['prompt'])
         self.assertEqual(len(set(prompts)),1)
         self.assertIn(r5.TOOL_REFERENCE,prompts[0])

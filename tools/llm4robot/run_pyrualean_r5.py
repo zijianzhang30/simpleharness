@@ -120,11 +120,37 @@ def main():
             return dict(result, status='engineering_check', runtime='r5_grip_check')
         native.run_model = check_grip
     elif '--smoke' not in sys.argv:
-        from simpleharness.r5 import run_policy
+        if os.environ.get('SH_HARNESS') == 'shared-v1':
+            from tools.aligned.llm4robot import run_policy
+        else:
+            from simpleharness.r5 import run_policy
         native.run_model = run_policy
     if os.environ.get('R5_SUITE') == 'original16':
         native.configure = lambda args: original_config(native.resolve_task, args)
         return native.main()
+    output = Path(sys.argv[sys.argv.index('--output')+1]).resolve()
+    from simpleharness.r5_nut_start import start_profile
+    with development_reset(native.resolve_task, task, output) as (verify, contact):
+        native.resolve_task = verify
+        if contact!='stock' or start_profile(task)!='original':
+            policy = native.run_model
+            def tagged(*args,**kwargs):
+                meta = dict(contact_profile=contact, modified_simulation=True,
+                            nut_start_profile=start_profile(task))
+                if contact!='stock':
+                    file = 'stud_material.json' if contact=='studmax' else 'finger_material.json'
+                    meta['contact_sha256'] = json.loads((output/file).read_bytes())['sha256']
+                if meta['nut_start_profile']=='one_turn':
+                    layout = json.loads((output/'initial_layout.json').read_bytes())
+                    meta.update(nut_start=layout['nut_start'], layout_sha256=layout['sha256'])
+                return dict(policy(*args,**kwargs), **meta)
+            native.run_model = tagged
+        return native.main()
+
+
+@contextmanager
+def development_reset(resolve, task, output):
+    """Apply one verified reset and contact profile around the entire native run."""
     protocol = json.loads((ref/'protocol.json').read_bytes())
     record, = (r for r in protocol['tasks'] if r['task'] == task)
     data = (ref/'layouts'/f'{task}.json').read_bytes()
@@ -132,8 +158,8 @@ def main():
         raise ValueError('Changed layout file')
     seed = int(os.environ['PYRUALEAN_SEED'])
     case, = (c for c in json.loads(data)['development'] if c['seed'] == seed)
-    from simpleharness.r5_nut_start import configured as nut_start, start_profile
-    with restored(native.resolve_task, task, case) as selected, nut_start(task, initial_layout) as setup:
+    from simpleharness.r5_nut_start import configured as nut_start
+    with restored(resolve, task, case) as selected, nut_start(task, initial_layout) as setup:
         def verify(name, **kwargs):
             spec, config = selected(name, **kwargs)
             scene = initial_layout.scene_record(config.raw['task'])
@@ -142,24 +168,9 @@ def main():
                     or digest(poses(scene)) != case['pose_sha256']):
                 raise ValueError('Mismatched native scene')
             return spec, setup(config,scene)
-        native.resolve_task = verify
         from simpleharness.r5_material import configured
-        output = Path(sys.argv[sys.argv.index('--output')+1]).resolve()
-        with configured(task,output) as contact:
-            if contact!='stock' or start_profile(task)!='original':
-                policy = native.run_model
-                def tagged(*args,**kwargs):
-                    meta = dict(contact_profile=contact, modified_simulation=True,
-                                nut_start_profile=start_profile(task))
-                    if contact!='stock':
-                        file = 'stud_material.json' if contact=='studmax' else 'finger_material.json'
-                        meta['contact_sha256'] = json.loads((output/file).read_bytes())['sha256']
-                    if meta['nut_start_profile']=='one_turn':
-                        layout = json.loads((output/'initial_layout.json').read_bytes())
-                        meta.update(nut_start=layout['nut_start'], layout_sha256=layout['sha256'])
-                    return dict(policy(*args,**kwargs), **meta)
-                native.run_model = tagged
-            return native.main()
+        with configured(task, output) as contact:
+            yield verify, contact
 
 
 if __name__ == '__main__':

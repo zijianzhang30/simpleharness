@@ -339,12 +339,13 @@ def worker_program():
     return program + (ROOT/'tools/llm4robot/worker.py').read_text()
 
 
-def worker():
+def worker(program=None):
     image = (Path(os.environ['R5_REFERENCE'])/'hexa/worker-image-id.txt').read_text().strip()
     command = ['docker', 'run', '-i', '--rm', '--network=none', '--pull=never', '--read-only',
                '--cap-drop=ALL', '--security-opt=no-new-privileges', '--user=65534:65534',
                '--pids-limit=24', '--memory=1g', '--cpus=1', '-e', 'OPENBLAS_NUM_THREADS=1']
-    program = worker_program()
+    if program is None:
+        program = worker_program()
     return subprocess.Popen(command + [image, 'python', '-IBu', '-c', program],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
 
@@ -451,7 +452,7 @@ def policy_turns():
 
 
 def run_policy(args, toolkit, backend, workspace, prompt, images, deadline):
-    assert args.model == MODEL and args.reasoning == 'high' and args.max_decisions == 60
+    assert args.model == MODEL and args.reasoning == 'high' and args.max_decisions in (60, 120)
     start = perf_counter()
     budget = int(os.environ.get('R5_POLICY_SECONDS','900'))
     max_turns = policy_turns()
@@ -500,6 +501,7 @@ def run_policy(args, toolkit, backend, workspace, prompt, images, deadline):
             tracker = Tracker(meta, lambda: robot.depth('overview'), lambda: public(robot.state()))
     guide = policy_guide(args.task, precision, zero_shot, joint, contact, monitor)
     guide = guide.replace("Up to 40 Cells", f"Up to {max_turns} Cells")
+    guide = guide.replace("60 motion", f"{args.max_decisions} motion")
     guide = guide.replace("900 seconds.", f"{budget} seconds.")
     proc = worker()
     stop = 'turn_limit'
@@ -513,7 +515,8 @@ def run_policy(args, toolkit, backend, workspace, prompt, images, deadline):
                     rejection_context=zero_shot, hand_clearance=general or joint, pivot_tracking=joint,
                     object_tracking=bool(tracker), ablation=level, general=general, dual_api=dual, coord_api=coord_mode(), worker_modules=worker_modules(),
                     fitted_overview=bool(os.environ.get("R5_OVERVIEW")),
-                    cells=turns, policy_turns=max_turns, policy_budget_s=budget, policy_s=perf_counter()-start)
+                    cells=turns, policy_turns=max_turns, max_decisions=args.max_decisions,
+                    policy_budget_s=budget, policy_s=perf_counter()-start)
     try:
         send(proc.stdin, 'print("ready")')
         if receive(proc.stdout, min(end, perf_counter()+25), 4096) != dict(op='done', output='ready\n'):
@@ -523,7 +526,8 @@ def run_policy(args, toolkit, backend, workspace, prompt, images, deadline):
                 if backend.episode_over():
                     return result('native_end')
                 sizes, data = pictures(robot, cameras)
-                packet = dict(state=public(robot.state()), transitions=recent[-5:], output=output,
+                packet = dict(state=dict(public(robot.state()), max_decisions=args.max_decisions),
+                              transitions=recent[-5:], output=output,
                               camera_order=cameras, native_hw=sizes, turns_left=max_turns-turn,
                               seconds_left=round(end-perf_counter(),2))
                 if general:
@@ -600,6 +604,8 @@ def run_policy(args, toolkit, backend, workspace, prompt, images, deadline):
                             if op == 'sync':
                                 req['args'] = [[p.tolist(),q.tolist()] for p,q in targets]
                         value = dispatch(robot, op, req['args'])
+                        if op == 'state':
+                            value['max_decisions'] = args.max_decisions
                         if checked:
                             value.update(precheck=info, pair_error=residual(targets,public(robot.state())))
                         if isinstance(value, np.ndarray):

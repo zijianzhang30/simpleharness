@@ -130,7 +130,8 @@ def regrasp_turn(robo, arm, locate, closings, deg, depth, gap, release, rise=0.,
     if option is None:
         return stop('no_reset')
     _, plan = option
-    if start['decisions']+4+plan['segments'] > 60:
+    limit = start.get('max_decisions', 60)
+    if start['decisions']+4+plan['segments'] > limit:
         return stop('decision_budget')
     result.update(passed=True, plan=plan)
     if not execute:
@@ -149,7 +150,7 @@ def regrasp_turn(robo, arm, locate, closings, deg, depth, gap, release, rise=0.,
     if option is None:
         return stop('no_reset')
     reset, plan = option
-    if robo.state()['decisions']+3+plan['segments'] > 60:
+    if robo.state()['decisions']+3+plan['segments'] > limit:
         return stop('decision_budget')
     t = robo.move(arm, *reset)
     if not t.ok:
@@ -165,7 +166,7 @@ def regrasp_turn(robo, arm, locate, closings, deg, depth, gap, release, rise=0.,
     if option is None:
         return stop('no_approach')
     pose, plan = option
-    if robo.state()['decisions']+2+plan['segments'] > 60:
+    if robo.state()['decisions']+2+plan['segments'] > limit:
         return stop('decision_budget')
     result.update(phase='approach', plan=plan)
     t = robo.move(arm, *pose)
