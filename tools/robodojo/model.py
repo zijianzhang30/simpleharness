@@ -16,8 +16,8 @@ from hexashell.robot.host import RobotHost
 from hexashell.state import CAMERAS, parse_obs
 from hexashell.xpl.adapter import PolicyHost
 from simpleharness.manipulation import translate
-from simpleharness.observation_adapters import dojo_camera, dojo_hands
-from simpleharness.r5 import worker, receive, send
+from simpleharness.adapters.observation_adapters import dojo_camera, dojo_hands
+from simpleharness.core.worker import worker, receive, send
 
 OUT = Path(os.environ['SH_ROOT'])
 ROOT = OUT.parents[3]
@@ -83,7 +83,7 @@ def play(bridge,info):
     assert first.detailed_instruction and first.step_limit and int(info['layout'])==int(os.environ['SH_LAYOUT']),info
     bot=RobotHost(bridge,first,speed=speed_named('v2'),two_hands=True,
                   on_step=lambda n,o,a:log('actions',dict(seq=n,action=a)))
-    geometry=(ROOT/'simpleharness/geometry.py').read_text()
+    geometry=(ROOT/'simpleharness/perception/geometry.py').read_text()
     program=("import types, sys\nm=sys.modules['geometry']=types.ModuleType('geometry')\n"
              +f"exec({geometry!r},m.__dict__)\n"+(ROOT/'tools/robodojo/worker.py').read_text())
     proc=worker(program)

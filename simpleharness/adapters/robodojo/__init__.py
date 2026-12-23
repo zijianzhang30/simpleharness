@@ -1,0 +1,1 @@
+"""SimpleHarness adapters robodojo."""

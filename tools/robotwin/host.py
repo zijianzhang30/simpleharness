@@ -14,8 +14,8 @@ from PIL import Image
 from hexashell.benches.robotwin.sim import TwinSim, P
 from hexashell.benches.robotwin.rig import ROBOTWIN
 from hexashell.motion.chain import ArmChain
-from simpleharness.r5 import worker, send, receive
-from simpleharness.robotwin import Controller, CAMS, ARMS
+from simpleharness.core.worker import worker, send, receive
+from simpleharness.legacy.robotwin import Controller, CAMS, ARMS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,7 +24,7 @@ FEEDBACK = os.environ.get('ROBOTWIN_PROFILE') == 'feedback'
 
 
 def program():
-    source = (ROOT/'simpleharness/geometry.py').read_text()
+    source = (ROOT/'simpleharness/perception/geometry.py').read_text()
     return (f"FEEDBACK={FEEDBACK}\n" + "import types, sys\nm=sys.modules['geometry']=types.ModuleType('geometry')\n"
             + f"exec({source!r},m.__dict__)\n" + Path(__file__).with_name('worker.py').read_text())
 
@@ -78,7 +78,7 @@ def main(task, seed, tag):
                 raise RuntimeError('URDF check failed')
         controller = Controller
         if FEEDBACK:
-            from simpleharness.robotwin_feedback import FeedbackController
+            from simpleharness.legacy.robotwin_feedback import FeedbackController
             controller = FeedbackController
         ctrl = controller(sim, chains, lambda r: log('actions', r))
         meta = dict(facts, tag=tag, gpu=os.environ['CUDA_VISIBLE_DEVICES'], depth=False,

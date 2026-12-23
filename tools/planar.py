@@ -4,7 +4,7 @@ import json
 import math
 import time
 
-from simpleharness.libero_rgb import prompt, toolkit_for
+from simpleharness.adapters.libero.libero_rgb import prompt, toolkit_for
 
 STARTS = {3: (-.095, -.070), 7: (-.065, .043), 12: (.015, -.062),
           16: (.003, .028), 28: (-.107, -.008), 33: (-.027, -.098)}

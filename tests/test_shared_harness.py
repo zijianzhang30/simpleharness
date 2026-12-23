@@ -69,10 +69,16 @@ class Shared(unittest.TestCase):
         from tools.aligned.audit import check_shared
         h = 'a'*64
         row = dict(benchmark='robotwin',backend='simpleharness-aligned',harness_version='shared-v1',
-                   skill=False,depth=False,motion='hexashell-v2',replies=40,budget_s=7200,
+                   skill=False,depth=False,motion='hexashell-v2',replies=40,budget_s=7200,step_limit=520,step=15,
                    camera_source='simulator',guide_sha256=h,worker_sha256=h,core_sha256=h,adapter_sha256=h)
         self.assertEqual(check_shared([row,row]),['robotwin'])
+        self.assertEqual(check_shared([dict(row,task='a'),dict(row,task='b',step_limit=280)]),['robotwin'])
+        panda = dict(row,benchmark='libero-pro',motion='panda-native',task=1)
+        with self.assertRaisesRegex(ValueError,'control step budgets'):
+            check_shared([panda,dict(panda,task=2,step_limit=280)])
         for change in [dict(skill=True),dict(depth=True),dict(adapter_sha256='b'*64),
+                       dict(step_limit=None),dict(step_limit=280),dict(step=521),dict(horizon=280),
+                       dict(step=None),dict(verdict={}),dict(verdict=dict(step=14,step_limit=520)),
                        dict(backend='simpleharness-x5'),dict(replies=80),dict(core_sha256='c'*64)]:
             with self.assertRaises(ValueError):
                 check_shared([row,dict(row,**change)])
@@ -106,6 +112,18 @@ class Shared(unittest.TestCase):
         c.dispatch('release',['left',False])
         self.assertEqual(self.robot.obs.decisions,2)
 
+    def test_r5_grip_loss_blocks_raw_release(self):
+        c = llm4robot.R5(self.robot,self.backend,60,False)
+        for arm in ('left','right'):
+            c.dispatch('gripper',[arm,0.])
+        self.robot.obs.opening['left'] = .13
+        result = c.dispatch('gripper',['right',0.])
+        self.assertEqual(result['stopped'],'left_gap_decreased')
+        for op,args in [('release',['right',False]),('gripper',['right',1.])]:
+            with self.assertRaises(ValueError):
+                c.dispatch(op,args)
+        self.assertEqual(self.robot.obs.decisions,3)
+
     def test_r5_worker(self):
         c = llm4robot.R5(self.robot,self.backend,60,False)
         def reply(packet,images,end):
@@ -117,10 +135,14 @@ assert robo.state()['grip']['right']=='unknown'
 assert robo.locate('overview',(480,640))['xyz'] is not None
 assert robo.gripper('left',0.).grip['left']=='possible_contact'
 assert robo.release('right').ok
+for _ in range(6):
+    assert robo.release('right').ok
+assert len(memory)==1
 print('ready')
 """
             self.assertEqual(packet['output'],'ready\n')
             self.assertEqual(packet['transitions'][0]['op'],'gripper')
+            self.assertEqual(len(packet['transitions']),1)
             self.assertEqual(packet['instruction'],'echo')
             return 'FINISH'
         row = loop(c,'llm4robot','echo',reply,lambda row:None,llm4robot.program(),
@@ -178,3 +200,8 @@ print(robo.gripper('arm',0).grip['arm'])
         self.assertEqual(state['grip'],dict(left='possible_contact',right='unknown'))
         with self.assertRaises(ValueError):
             reader.read(arms,views,time_s=2.,now_s=2.)
+        from dataclasses import replace
+        for t in (1.999,2.):
+            with self.assertRaises(ValueError):
+                reader.read(arms,dict(head=replace(views['head'],time_s=t)),time_s=2.01,now_s=2.01)
+        reader.read(arms,dict(head=replace(views['head'],time_s=2.01)),time_s=2.01,now_s=2.01)

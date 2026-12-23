@@ -1,5 +1,6 @@
 """One trial per physical GPU. Score only verified receipts and never retry a scored failure."""
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -7,7 +8,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from trial import MODEL, FEEDBACK, validate, write
+from trial import MODEL, PROMPT, FEEDBACK, SHARED, validate, write
 
 TRIAL = Path(__file__).resolve().with_name('trial.py')
 
@@ -30,6 +31,9 @@ def checked(job, n):
     r = json.loads((path/'result.json').read_bytes())
     validate(r,job,f'sh30a{n}')
     settings = json.loads((path/'settings.json').read_bytes())
+    if SHARED and (settings.get('prompt_sha256') != hashlib.sha256(PROMPT.encode()).hexdigest()
+                   or settings.get('output_limit') != 8192):
+        raise ValueError('Unexpected shared prompt or reply limit')
     if settings['model'] != MODEL or settings['effort'] != 'high' or settings['skill'] or settings['depth']:
         raise ValueError('Wrong model or conditions')
     if settings.get('feedback', False) != FEEDBACK or r.get('feedback', False) != FEEDBACK:
@@ -47,7 +51,9 @@ def report(rows):
              time.strftime('%Y-%m-%d %H:%M:%S %Z')+f' 更新。已评 {done}/{len(rows)} 轮{score}。',
              '', '随机化场景 · 已见指令 · GPT-6-Astra high · 三路 RGB · 无任务 Skill',
              '', '| 任务 | 已通过 / 已评 | 运行中 | 排队 | 待核查 | 种子 |','|---|---|---|---|---|---|']
-    if FEEDBACK:
+    if SHARED:
+        lines[5:5] = ['', 'SimpleHarness shared-v1 独立评测，使用仿真相机参数。']
+    elif FEEDBACK:
         lines[5:5] = ['', '通用感知及双臂反馈复测。使用仿真相机参数。样本包含先前的失败初态与成功对照，不并入基线。']
     if FEEDBACK and Path('previous.json').exists():
         from matched import update
@@ -70,6 +76,11 @@ def report(rows):
 
 
 def main():
+    if SHARED:
+        from experiments.campaign import campaign
+        campaign(Path.cwd(),'robotwin')
+        if Path('pause').exists():
+            raise SystemExit('Campaign paused')
     lock=Path('scheduler.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     jobs=json.loads(Path('manifest.json').read_bytes())

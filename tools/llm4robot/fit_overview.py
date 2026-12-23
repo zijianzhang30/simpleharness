@@ -7,7 +7,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-from simpleharness.r5_calibration import calibrate, quality
+from simpleharness.adapters.llm4robot.r5_calibration import calibrate, quality
 
 
 def main():

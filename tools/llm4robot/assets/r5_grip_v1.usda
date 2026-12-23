@@ -1,18 +1,1 @@
-#usda 1.0
-(
-    documentation = "SimpleHarness R5 development finger material. Empirical simulation parameters, not hardware calibration."
-)
-
-over "World"
-{
-    over "Materials"
-    {
-        def Material "SimpleHarnessR5GripV1" (
-            prepend apiSchemas = ["PhysicsMaterialAPI"]
-        )
-        {
-            float physics:staticFriction = 1.2
-            float physics:dynamicFriction = 1
-        }
-    }
-}
+../../../simpleharness/adapters/llm4robot/assets/r5_grip_v1.usda

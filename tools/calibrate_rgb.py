@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from simpleharness.self_calibration import calibrate, gripper_landmark
+from simpleharness.perception.self_calibration import calibrate, gripper_landmark
 
 
 def sample_libero(robo, pose):

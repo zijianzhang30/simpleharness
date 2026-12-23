@@ -6,7 +6,7 @@ import numpy as np
 
 from simpleharness.r5 import cell_source
 from simpleharness.r5_bimanual import presentations, bind_precision
-from simpleharness.r5_contact import Reach, forward, matrix, orient, quaternion, rotation
+from simpleharness.r5_contact import Reach, forward, matrix, quaternion, rotation
 
 
 def observed():

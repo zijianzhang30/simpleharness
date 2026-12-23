@@ -1,12 +1,11 @@
 """Free-space double-arm precision test in a dedicated simulation smoke run."""
 import json
-from pathlib import Path
 import os
 import numpy as np
 
-from simpleharness.r5 import public, dispatch
-from simpleharness.r5_bimanual import plans, reanchor, correct_free_space
-from simpleharness.r5_contact import Reach, matrix, orient, rotation
+from simpleharness.adapters.llm4robot.r5 import public, dispatch
+from simpleharness.adapters.llm4robot.r5_bimanual import plans, reanchor, correct_free_space
+from simpleharness.adapters.llm4robot.r5_contact import Reach, matrix, orient, rotation
 
 
 def encode(value):

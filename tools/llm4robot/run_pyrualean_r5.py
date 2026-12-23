@@ -112,7 +112,7 @@ def main():
         from check_pair import check
         native.run_model = check
     elif '--smoke' in sys.argv and os.environ.get('R5_GRIP_CHECK') == '1':
-        from simpleharness.r5 import run_policy
+        from simpleharness.adapters.llm4robot.r5 import run_policy
         def check_grip(*args, **kwargs):
             result = run_policy(*args, **kwargs)
             if result['stop_reason'] != 'finish' or not result['grip_feedback']:
@@ -121,15 +121,15 @@ def main():
         native.run_model = check_grip
     elif '--smoke' not in sys.argv:
         if os.environ.get('SH_HARNESS') == 'shared-v1':
-            from tools.aligned.llm4robot import run_policy
+            from simpleharness.adapters.llm4robot.policy import run_policy
         else:
-            from simpleharness.r5 import run_policy
+            from simpleharness.adapters.llm4robot.r5 import run_policy
         native.run_model = run_policy
     if os.environ.get('R5_SUITE') == 'original16':
         native.configure = lambda args: original_config(native.resolve_task, args)
         return native.main()
     output = Path(sys.argv[sys.argv.index('--output')+1]).resolve()
-    from simpleharness.r5_nut_start import start_profile
+    from simpleharness.adapters.llm4robot.r5_nut_start import start_profile
     with development_reset(native.resolve_task, task, output) as (verify, contact):
         native.resolve_task = verify
         if contact!='stock' or start_profile(task)!='original':
@@ -158,7 +158,7 @@ def development_reset(resolve, task, output):
         raise ValueError('Changed layout file')
     seed = int(os.environ['PYRUALEAN_SEED'])
     case, = (c for c in json.loads(data)['development'] if c['seed'] == seed)
-    from simpleharness.r5_nut_start import configured as nut_start
+    from simpleharness.adapters.llm4robot.r5_nut_start import configured as nut_start
     with restored(resolve, task, case) as selected, nut_start(task, initial_layout) as setup:
         def verify(name, **kwargs):
             spec, config = selected(name, **kwargs)
@@ -168,7 +168,7 @@ def development_reset(resolve, task, output):
                     or digest(poses(scene)) != case['pose_sha256']):
                 raise ValueError('Mismatched native scene')
             return spec, setup(config,scene)
-        from simpleharness.r5_material import configured
+        from simpleharness.adapters.llm4robot.r5_material import configured
         with configured(task, output) as contact:
             yield verify, contact
 

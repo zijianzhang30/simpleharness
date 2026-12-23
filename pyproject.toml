@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "simpleharness"
 version = "0.1.0"
-description = "Interaction memory and RGB perception for the H2 robot harness"
+description = "Shared robot execution, perception and feedback for manipulation benchmarks"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
@@ -14,8 +14,10 @@ dependencies = ["numpy>=1.24"]
 robotwin = ["scipy>=1.9", "PyYAML>=6", "Pillow>=9", "tiktoken>=0.7"]
 robodojo = ["scipy>=1.9", "PyYAML>=6", "Pillow>=9", "tiktoken>=0.7"]
 
-[tool.setuptools]
-packages = ["simpleharness"]
+[tool.setuptools.packages.find]
+include = ["simpleharness", "simpleharness.*", "experiments"]
+namespaces = false
 
 [tool.setuptools.package-data]
-simpleharness = ["r5_hand.json", "r5_body.json"]
+"simpleharness.core" = ["guide.txt"]
+"simpleharness.adapters.llm4robot" = ["*.json", "assets/*.usda"]

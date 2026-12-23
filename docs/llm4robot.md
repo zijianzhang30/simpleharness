@@ -353,8 +353,8 @@ remain benchmark-specific. This profile cannot be combined with
 `R5_PRECISION`, `R5_CONTACT` or `R5_JOINT`.
 
 The isolated worker receives camera geometry, heightmaps, kinematics and
-[generic motion checks](../simpleharness/r5_motion.py). It does not load
-the [legacy bindings](../tools/llm4robot/legacy_bindings.py), object fits,
+[generic motion checks](../simpleharness/adapters/llm4robot/r5_motion.py). It does not load
+the [legacy bindings](../simpleharness/adapters/llm4robot/legacy_bindings.py), object fits,
 grasp templates, the pivot tracker or task-specific action sequences.
 R5 robot geometry, fitted overview calibration, native wrist calibration,
 joint limits and heuristic thresholds for gap changes remain explicit priors.
@@ -514,7 +514,7 @@ One model controls both arms. The prompt describes the available tools in
 each stage. Task IDs, reference trajectories and simulator scores are excluded.
 The simulator determines which tasks permit simultaneous dispatch.
 
-`simpleharness/r5_body.json` contains static R5a URDF joint transforms, TCP
+`simpleharness/adapters/llm4robot/r5_body.json` contains static R5a URDF joint transforms, TCP
 offset and coarse collision spheres. To regenerate on the R5 host, use
 Python 3.11+ and the matching archived body sphere export.
 
@@ -522,7 +522,7 @@ Python 3.11+ and the matching archived body sphere export.
 python tools/llm4robot/export_r5_links.py \
   ../PhysLadder/configs/robots/r5_video_20261015.toml \
   runs/r5-joint-20261218/robot.json > /tmp/r5_body_check.json
-cmp /tmp/r5_body_check.json simpleharness/r5_body.json
+cmp /tmp/r5_body_check.json simpleharness/adapters/llm4robot/r5_body.json
 ```
 
 Starting at B, `robo.links(arm, joints=None)` returns world poses from the

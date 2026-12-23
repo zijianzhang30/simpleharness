@@ -9,13 +9,13 @@ reasoning effort. A live run consumes model quota. The offline checks below do n
 
 ## Execution
 
-* `simpleharness/codex_stream.py` receives deltas from one ephemeral planner session.
-* `simpleharness/duplex.py` validates complete numbered JSON lines. It commits
+* `simpleharness/core/codex_stream.py` receives deltas from one ephemeral planner session.
+* `simpleharness/core/duplex.py` validates complete numbered JSON lines. It commits
   one action at a time. An already committed action can finish if a later line
   fails. Invalid or truncated tails cannot issue any more motion.
-* `simpleharness/phases.py` owns ordered execution. A failed motion, uncertain
+* `simpleharness/core/phases.py` owns ordered execution. A failed motion, uncertain
   grasp, possible slip, episode end or exhausted budget cancels dependent actions.
-* `simpleharness/trajectory.py` blends explicit free-space waypoints. H2 checks IK
+* `simpleharness/manipulation/trajectory.py` blends explicit free-space waypoints. H2 checks IK
   before moving and logs the measured displacement error and speed at each crossing.
   Reachability checks do not guarantee collision-free travel.
 * `tools/duplex_libero.py` snapshots observations and state on the simulator thread.

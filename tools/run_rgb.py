@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from simpleharness.libero_rgb import configure_depth, install_recorder, prompt, toolkit_for
+from simpleharness.adapters.libero.libero_rgb import configure_depth, install_recorder, prompt, toolkit_for
 
 
 def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, codex_bin="codex",
@@ -133,7 +133,7 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     observations = None
     advisor = None
     if args.paired_cells:
-        from simpleharness.cells import CellObservations
+        from simpleharness.core.cells import CellObservations
         observations = CellObservations(stall_recovery_hint=args.stall_recovery_hint)
         args.body_description = args.embodiment = True
         # Select the same raster as the saved frames used for pixel_to_3d.
@@ -162,8 +162,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     if args.curobo:
         if not (args.paired_cells and args.pixel_to_3d):
             parser.error("--curobo requires --paired-cells and calibrated depth")
-        from simpleharness.panda_planner import PandaPlanner
-        from simpleharness.planning import IsolatedCuRobo
+        from simpleharness.adapters.libero.panda_planner import PandaPlanner
+        from simpleharness.manipulation.planning import IsolatedCuRobo
         planner = PandaPlanner(IsolatedCuRobo(args.curobo, device=args.cuda_device),
                                keep_in_view=args.curobo_transport, split_turns=args.curobo_transport,
                                compensate_retraction=args.curobo_transport)
@@ -240,12 +240,15 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
             cmd[1:2] = [str(env_entry or Path(__file__).resolve()), mode]
         return spawn(**kwargs)
 
-    def build_prompt(arm, card, **kwargs):
+    def validate_start(card):
         expected = ["agentview", "wrist"] if args.dual_rgb else ["wrist"]
         if [k.removesuffix(".png") for k in card.images] != expected:
             raise RuntimeError(f"expected initial RGB cameras in order {expected}")
         if check_start is not None:
             check_start(card)
+
+    def build_prompt(arm, card, **kwargs):
+        validate_start(card)
         text = prompt(card.task_language, steps=budget, turns=args.turns, seconds=args.seconds,
                       encourage_loop=args.encourage_loop, adaptive_motion=args.adaptive_motion,
                       describe_body=args.body_description, dual_rgb=args.dual_rgb,
@@ -284,7 +287,7 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     fixed = fixed_camera
     wrist = None
     if args.wrist_mount:
-        from simpleharness.wrist_calibration import WristMount
+        from simpleharness.perception.wrist_calibration import WristMount
         wrist = WristMount.load(args.wrist_mount, args.wrist_rig)
     if args.agentview_fit:
         from tools.calibrate_rgb import from_capture
@@ -333,9 +336,10 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
         return
 
     if args.shared_harness:
-        from tools.aligned.libero import run_episode
+        from simpleharness.adapters.libero.policy import run_episode
         source = 'checked_fit' if fixed is not None else ('simulator' if args.pixel_to_3d else 'rgb_only')
-        print(json.dumps(run_episode(play,host,cell,args,budget,source,codex_bin)))
+        print(json.dumps(run_episode(play,host,cell,args,budget,source,codex_bin,
+                                     validate_start=validate_start,codex_home=codex_home)))
         return
     if args.duplex:
         from tools.duplex_libero import run_episode
@@ -365,9 +369,9 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
         return
     if args.advisor_model or args.critic_model:
         from pyrualean.arms import _to_png
-        from simpleharness.advisor import (ADVISOR_PROMPT, ASYNC_HINT, EXECUTOR_HINT,
+        from simpleharness.core.advisor import (ADVISOR_PROMPT, ASYNC_HINT, EXECUTOR_HINT,
                                            AsyncCellAdvisor, CellAdvisor, AsyncCritic, CRITIC_PROMPT, CRITIC_HINT)
-        from simpleharness.codex_stream import CodexPlanner
+        from simpleharness.core.codex_stream import CodexPlanner
 
         advisor_planner = CodexPlanner(CRITIC_PROMPT if args.critic_model else ADVISOR_PROMPT,
                                args.output / "advisor", args.critic_model or args.advisor_model,

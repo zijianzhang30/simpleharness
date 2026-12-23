@@ -2,8 +2,8 @@
 import json
 import numpy as np
 
-from simpleharness.r5 import public
-from simpleharness.r5_contact import Reach, orient
+from simpleharness.adapters.llm4robot.r5 import public
+from simpleharness.adapters.llm4robot.r5_contact import Reach, orient
 
 # Offsets from each inferred base. Last three views per arm are held out.
 VIEWS = (

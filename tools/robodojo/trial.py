@@ -11,7 +11,7 @@ from threading import Event
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'runs/llm4robot8-20261218'))
 from client import planner
-from simpleharness.r5 import cell_source
+from simpleharness.core.worker import cell_source
 
 MODEL='gpt-6-astra'
 PROMPT=Path(__file__).with_name('prompt.txt').read_text()
@@ -32,12 +32,17 @@ def ssh(slot):
 
 
 def validate(r,j,tag):
-    assert r['tag']==tag and all(r[k]==j[k] for k in ('task','layout','seed','layout_sha256'))
-    assert r['budget_s']==5400 and r['replies']==100 and r['skill'] is False and r['depth'] is False
-    assert 0<r['turns']<=100 and r['reason'] in ('finish','native_end','time_limit','reply_limit')
-    assert type(r['success']) is bool and 0<=r['score']<=1
     v=r['verdict']
-    assert v['layout']==j['layout'] and v['success']==r['success'] and 0<=v['step']<=r['step_limit']
+    if not (r['tag']==tag and all(r[k]==j[k] for k in ('task','layout','seed','layout_sha256'))
+            and r['budget_s']==5400 and r['replies']==100 and r['skill'] is False and r['depth'] is False
+            and type(r['turns']) is int and 0<r['turns']<=100
+            and r['reason'] in ('finish','native_end','time_limit','reply_limit')
+            and type(r['success']) is bool and 0<=r['score']<=1
+            and v['layout']==j['layout'] and v['success'] is r['success']
+            and all(type(v[k]) is int for k in ('step','step_limit'))
+            and 0 < v['step_limit'] == r['step_limit'] and 0 <= v['step'] <= v['step_limit']
+            and ('step' not in r or (type(r['step']) is int and r['step']==v['step']))):
+        raise ValueError('Inconsistent RoboDojo receipt')
 
 
 def run(job,slot,tag):

@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -12,15 +13,17 @@ from threading import Event
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'runs/llm4robot8-20261218'))
 from client import planner
-from simpleharness.r5 import cell_source
+from simpleharness.core.worker import cell_source
+from simpleharness.adapters.robotwin.ablation import condition
 
 MODEL = 'gpt-6-astra'
 PROMPT = Path(__file__).with_name('prompt.txt').read_text()
-PROFILE = os.environ.get('ROBOTWIN_PROFILE', 'baseline')
-if PROFILE not in ('baseline', 'feedback'):
+SHARED = Path.cwd().name.startswith('robotwin-shared-')
+PROFILE = os.environ.get('ROBOTWIN_PROFILE', 'shared-v1' if SHARED else 'baseline')
+if PROFILE not in ('baseline','feedback','shared-v1') or (PROFILE=='shared-v1') != SHARED:
     raise ValueError('Unknown RoboTwin profile')
-FEEDBACK = PROFILE == 'feedback'
-if FEEDBACK:
+FEEDBACK = PROFILE in ('shared-v1','feedback')
+if PROFILE == 'feedback':
     PROMPT = PROMPT.split('The worktop spans')[0] + 'Depth unavailable.\n\nf=robo.observe' + PROMPT.split('f=robo.observe', 1)[1]
     PROMPT += '\n' + Path(__file__).with_name('feedback.txt').read_text()
 SIX = ('grab_roller', 'lift_pot', 'handover_block', 'handover_mic', 'place_bread_skillet', 'scan_object')
@@ -47,13 +50,22 @@ def plan(p, packet, images, encoder):
         return "print('Invalid reply discarded. One plain Python Cell only.')", 0, 'invalid'
     finally:
         stream.close()
+    # A short Unicode string can exceed the token budget before the streaming check.
+    tokens = len(encoder.encode_ordinary(text))
+    if tokens > 8192:
+        return "print('Reply exceeded 8192 tokens. Send a shorter Cell.')", 8192, 'excess'
     code = text.strip()
     if code.startswith('```') and code.endswith('```'):
         code = code.partition('\n')[2][:-3]
-    return cell_source(code).strip(), len(encoder.encode_ordinary(text)), 'reply'
+    return cell_source(code).strip(), tokens, 'reply'
 
 
 def validate(r, job, tag):
+    if SHARED:
+        from experiments.campaign import validate_shared
+        validate_shared('robotwin',r,group=condition(Path.cwd().name))
+    elif r.get('harness_version'):
+        raise ValueError('Shared results belong in a separate campaign')
     if not (r['task'] == job['task'] and r['seed'] == job['seed'] and r['tag'] == tag
             and r['scene'] == 'demo_randomized' and r['split'] == 'learn'
             and r['instruction_from'] == "the task's seen descriptions"
@@ -68,22 +80,34 @@ def validate(r, job, tag):
 
 
 def run(folder, job, slot, attempt):
-    import tiktoken
-    encoder = tiktoken.get_encoding('o200k_base')
+    if SHARED:
+        from experiments.campaign import campaign
+        expected = campaign(folder,'robotwin')
+        if (folder/'pause').exists():
+            raise SystemExit('Campaign paused')
     tag = f"sh30a{attempt}"
     name = f"{job['task']}-{job['seed']}-{tag}"
     d = folder/name
-    d.mkdir()
     host = json.loads((folder/'hosts.local.json').read_text())[int(slot>=8)]
     gpu = slot % 8
     ssh = ['ssh','-o','BatchMode=yes','-o','ConnectTimeout=15','-o','ServerAliveInterval=20',
            '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+host['known_hosts'],
            '-p',str(host['port']),host['host']]
     cmd = f"cd {host['base']} && bash tools/robotwin/launch.sh {gpu} {job['task']} {job['seed']} {tag}"
-    if FEEDBACK:
+    if SHARED:
+        probe = f"cd {shlex.quote(host['base'])} && python -B -m experiments.campaign check {folder.name}"
+        if json.loads(subprocess.check_output(ssh+[probe],timeout=70)) != expected:
+            raise ValueError('Remote RoboTwin policy mismatch')
+        if (folder/'pause').exists():
+            raise SystemExit('Campaign paused')
+        cmd += ' shared-v1 '+folder.name
+    elif FEEDBACK:
         cmd += ' feedback'
+    import tiktoken
+    encoder = tiktoken.get_encoding('o200k_base')
+    d.mkdir()
     write(d/'settings.json',dict(job, slot=slot, model=MODEL, effort='high', skill=False, depth=False,
-                                 feedback=FEEDBACK, started=time.time(), output_limit=8192, prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest()))
+                                 feedback=FEEDBACK, coordination=condition(folder.name) if SHARED else None, started=time.time(), output_limit=8192, prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest()))
     p = planner(d, MODEL, PROMPT)
     result = None
     with (d/'ssh.log').open('wb') as err, (d/'turns.jsonl').open('x') as trace:
@@ -98,6 +122,11 @@ def run(folder, job, slot, attempt):
                 if packet['turn'] > 40 or len(message['images']) != 3:
                     raise ValueError('Unexpected simulation message')
                 pngs = [base64.b64decode(item) for item in message['images']]
+                if SHARED and packet['turn']==1:
+                    if hashlib.sha256(packet['api'].encode()).hexdigest()!=expected['guide_sha256']:
+                        raise ValueError('Wrong policy guide')
+                    write(d/'initial.json',dict(instruction=packet['instruction'],state=packet['state'],
+                                                 png=[hashlib.sha256(img).hexdigest() for img in pngs]))
                 print(time.ctime(),name,packet['turn'],packet['state']['step'],flush=True)
                 try:
                     code, tokens, kind = plan(p, packet, pngs, encoder)
@@ -118,7 +147,7 @@ def run(folder, job, slot, attempt):
             print('exit',sim.wait(timeout=120),flush=True)
     if result is None:
         # launch.sh owns one remote episode directory per profile, even for a local subset.
-        remote_run = 'robotwin-feedback-20261220' if FEEDBACK else 'robotwin30-20261220'
+        remote_run = folder.name if SHARED else ('robotwin-feedback-20261220' if FEEDBACK else 'robotwin30-20261220')
         result = json.loads(subprocess.check_output(ssh+[f"cd {host['base']}/runs/{remote_run}/episodes/{name} && cat result.json"],timeout=45))
     if result.get('feedback', False) != FEEDBACK:
         raise ValueError('Unexpected feedback profile')

@@ -2,6 +2,8 @@
 
 [统一执行与验证记录](docs/shared-harness.md) · LLM4Robot-Bench / RoboTwin / RoboDojo / LIBERO-Pro · LLM4Robot 真机只读观测
 
+从 [执行循环](simpleharness/core/episode.py) 开始读代码。一次动作经过 [双臂控制器](simpleharness/manipulation/aligned.py)、[夹爪反馈](simpleharness/feedback/grip.py) 和相应的 [平台适配器](simpleharness/adapters/)。[目录与兼容说明](docs/shared-harness.md#源码目录) 标出了旧文件的新位置。[实验入口](experiments/) 包含评测配置、离线消融与结果核查。
+
 LLM4Robot-Bench · [运行说明](docs/llm4robot.md) · [L3-02 拧螺母统一设置和计分](docs/llm4robot-nut.md)
 
 RoboTwin 2.0 · [六项双臂任务结果与 50 题无 Skill 评测](docs/robotwin.md) · [通用操作反馈与自标定](docs/manipulation.md)

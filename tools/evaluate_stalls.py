@@ -10,7 +10,7 @@ import random
 import subprocess
 import time
 
-from simpleharness.stall_memory import HistoryReader, StallMemory
+from simpleharness.core.stall_memory import HistoryReader, StallMemory
 
 
 QUESTION = """Offline decision in a simulated manipulation episode. The task is to open the top drawer and put the bowl inside. The last motion ended early because progress was slow.

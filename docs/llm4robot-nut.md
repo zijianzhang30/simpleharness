@@ -14,7 +14,7 @@
 | `R5_NUT_START` | `one_turn` | `original` |
 | `R5_CONTACT_PROFILE` | `studmax` | `stock` |
 
-重置时沿螺杆轴向把螺母向外移 9 mm，保留一个螺距的啮合。同步更新任务描述中的螺母初始高度。仅在仿真会话中修改螺杆的摩擦合并方式，螺母、夹爪和原始资产保持不变。两个零件的摩擦系数相同，合并方式的变化主要影响螺杆与夹爪等其他材料的接触。详见[初态实现](../simpleharness/r5_nut_start.py)和[材料说明](../tools/llm4robot/assets/README.md)。
+重置时沿螺杆轴向把螺母向外移 9 mm，保留一个螺距的啮合。同步更新任务描述中的螺母初始高度。仅在仿真会话中修改螺杆的摩擦合并方式，螺母、夹爪和原始资产保持不变。两个零件的摩擦系数相同，合并方式的变化主要影响螺杆与夹爪等其他材料的接触。详见[初态实现](../simpleharness/adapters/llm4robot/r5_nut_start.py)和[材料说明](../tools/llm4robot/assets/README.md)。
 
 ## 对比和计分
 

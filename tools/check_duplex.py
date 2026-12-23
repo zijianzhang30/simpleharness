@@ -18,8 +18,8 @@ import numpy as np
 from pyrualean._backend import Ledger
 from pyrualean.arms import ArmToolkit
 
-from simpleharness.libero_rgb import toolkit_for
-from simpleharness.trajectory import DT, KP, _pose
+from simpleharness.adapters.libero.libero_rgb import toolkit_for
+from simpleharness.manipulation.trajectory import DT, KP, _pose
 from tools.duplex_libero import run_policy
 
 

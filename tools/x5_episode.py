@@ -7,15 +7,15 @@ from time import perf_counter
 
 import numpy as np
 
-from simpleharness.r5 import receive, send, worker
-from simpleharness.x5 import ARMS
+from simpleharness.core.worker import receive, send, worker
+from simpleharness.manipulation.x5 import ARMS
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def program():
-    geometry = (ROOT/'simpleharness/geometry.py').read_text()
-    source = (ROOT/'tools/robotwin/worker.py').read_text()
+    geometry = (ROOT/'simpleharness/perception/geometry.py').read_text()
+    source = (ROOT/'simpleharness/adapters/robotwin/worker.py').read_text()
     return ("FEEDBACK=False\nimport sys, types\n"
             "m=sys.modules['geometry']=types.ModuleType('geometry')\n"
             f"exec({geometry!r},m.__dict__)\n" + source)

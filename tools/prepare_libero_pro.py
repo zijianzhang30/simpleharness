@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 from shutil import copyfile
 
-from simpleharness.geometry import Camera
-from simpleharness.h2 import read_depth
+from simpleharness.perception.geometry import Camera
+from simpleharness.adapters.libero.h2 import read_depth
 
 
 def prepare(archive, labels, output, visibility_tolerance_m):

@@ -5,8 +5,8 @@ import signal
 from pathlib import Path
 from time import monotonic
 
-from simpleharness.duplex import Duplex
-from simpleharness.motion_review import MotionReview
+from simpleharness.core.duplex import Duplex
+from simpleharness.feedback.motion_review import MotionReview
 
 
 FORMAT = """
@@ -107,8 +107,8 @@ def run_policy(toolkit, planner, *, seconds, turns, stream=True, prefetch=True):
 def run_episode(play, host, cell, args, build_prompt):
     from pyrualean.hosts.common import stop_all
     from pyrualean.libero import LiberoRobot
-    from simpleharness.codex_stream import CodexPlanner
-    from simpleharness.retrieval import Retrieval
+    from simpleharness.core.codex_stream import CodexPlanner
+    from simpleharness.core.retrieval import Retrieval
 
     started = monotonic()
     output = Path(args.output)

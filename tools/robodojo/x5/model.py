@@ -12,8 +12,8 @@ import traceback
 
 from PIL import Image
 from XPolicyLab.model_template import ModelTemplate
-from simpleharness.r5 import receive, send
-from simpleharness.robodojo_motion import RoboDojo
+from simpleharness.core.worker import receive, send
+from simpleharness.adapters.robodojo.robodojo_motion import RoboDojo
 from tools.x5_episode import run
 
 OUT = Path(os.environ['SH_ROOT'])

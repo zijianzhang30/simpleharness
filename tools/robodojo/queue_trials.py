@@ -60,7 +60,9 @@ def process(j,ready,interruptions=None):
                 return dict(job,state='review')
             job['layout_sha256']=ready[path]
         prefix=f"{job['task']}-{job['seed']}-{job['layout']}-"
-        attempts = 3 if prefix+'a2' in interruptions else 2
+        attempts = 2
+        while prefix+f'a{attempts}' in interruptions:
+            attempts += 1
         for n in range(1,attempts+1):
             tag=f'a{n}'
             run=prefix+tag
@@ -71,9 +73,10 @@ def process(j,ready,interruptions=None):
                 try:
                     validate(r,job,tag)
                     settings=json.loads((d/'settings.json').read_text())
-                    assert settings['prompt_sha256']==HASH and settings['model']==MODEL and settings['effort']=='xhigh'
-                    assert len((d/'turns.jsonl').read_text().splitlines())==r['turns']
-                except (AssertionError,KeyError,TypeError):
+                    if (settings['prompt_sha256']!=HASH or settings['model']!=MODEL or settings['effort']!='xhigh'
+                            or len((d/'turns.jsonl').read_text().splitlines())!=r['turns']):
+                        raise ValueError('Unexpected model, prompt or turn count')
+                except (AssertionError,KeyError,TypeError,ValueError,OSError):
                     return dict(job,state='review',run=run)
                 return dict(job,state='valid',run=run,success=r['success'],score=r['score'],
                             steps=r['verdict']['step'],reason=r['reason'],turns=r['turns'])
@@ -83,7 +86,8 @@ def process(j,ready,interruptions=None):
             # One fresh attempt after manual verification of an interrupted trial.
             if run in interruptions and d.is_dir():
                 audit = interruptions[run]
-                if (audit['layout_sha256'] == job['layout_sha256']
+                if (audit.get('replacement',prefix+f'a{n+1}') == prefix+f'a{n+1}'
+                        and audit['layout_sha256'] == job['layout_sha256']
                         and audit['reason'] and (d/'turns.jsonl').is_file()
                         and len((d/'turns.jsonl').read_text().splitlines()) == audit['responses']):
                     continue
@@ -156,7 +160,9 @@ def main():
         free=sorted(online-{v['slot'] for v in active.values()})
         rows=[dict(j,state='running',**active[str(i)]) if str(i) in active else process(j,ready,interruptions)
               for i,j in enumerate(jobs)]
-        for i,r in enumerate(rows):
+        # Dispatch audited replacements first without changing manifest indices.
+        replacements={v.get('replacement') for v in interruptions.values()}
+        for i,r in sorted(enumerate(rows),key=lambda item:item[1].get('run') not in replacements):
             if not free or Path('pause').exists():break
             if r['state']!='pending':continue
             slot=free.pop(0)
@@ -170,7 +176,7 @@ def main():
             print(time.ctime(),v,flush=True)
         save(state,active)
         report(rows)
-        if all(r['state']=='valid' for r in rows):break
+        if not active and all(r['state'] in ('valid','review') for r in rows):break
         time.sleep(12)
 
 

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from simpleharness import robodojo_motion, robotwin_motion
+from simpleharness.adapters.robodojo import robodojo_motion
+from simpleharness.adapters.robotwin import robotwin_motion
 
 
 def verify(chains, episodes):

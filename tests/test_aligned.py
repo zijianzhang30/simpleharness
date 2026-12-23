@@ -145,6 +145,28 @@ except ValueError:
         self.assertEqual(row['stopped'],'relative_pose_drift')
         self.assertEqual(src.step,1)
 
+    def test_gap_drop_blocks_release_and_raw_opens_until_regrasp(self):
+        src = Source()
+        src.hook = lambda:src.gaps.update(left=.012)
+        ctrl = Controller(src,'robotwin',Stub())
+        row = ctrl.dispatch('carry',[[0,0,.9],None,False,False])
+        self.assertEqual(row['stopped'],'left_gap_decreased')
+        ctrl.dispatch('act',[None,None,False,False,1])
+        self.assertEqual(ctrl.state()['grip']['left'],'gap_decreased')
+        for op,args in [('release',['right',True,False]),
+                        ('act',[None,dict(right=1.),False,False,0]),
+                        ('carry',[[0,0,.87],None,True,False])]:
+            with self.assertRaises(ValueError):
+                ctrl.dispatch(op,args)
+        self.assertEqual(src.step,2)
+        self.assertEqual(src.commands['right'],0.)
+        src.hook = lambda:src.gaps.update(left=.07 if src.commands['left']>.5 else .03)
+        ctrl.dispatch('act',[None,dict(left=1.),False,False,0])
+        with self.assertRaises(ValueError):
+            ctrl.dispatch('act',[None,dict(right=1.),False,False,0])
+        ctrl.dispatch('act',[None,dict(left=0.),False,False,0])
+        self.assertTrue(ctrl.dispatch('release',['right',False,False])['ok'])
+
     def test_joint_lag_stops(self):
         src = Source()
         src.hook = lambda:src.joints['right'].__setitem__(4,.4)

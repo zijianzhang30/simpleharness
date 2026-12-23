@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import numpy as np
 
-from simpleharness import r5, r5_ablation
+from simpleharness import r5
 from simpleharness.r5_dual import Pair
 from simpleharness.r5_kinematics import matrix, Reach, forward
-from simpleharness.r5_links import Chain, bind_links, describe_links
+from simpleharness.r5_links import bind_links, describe_links
 from simpleharness.r5_workspace import shared, shared_summary
 from simpleharness.r5_sweep import Sweep, _part, _minimum, feedback, bind_sweep
 from test_r5_contact import state

@@ -3,8 +3,8 @@
 import json
 from pathlib import Path
 
-from simpleharness.libero_rgb import prompt, toolkit_for
-from simpleharness.stall_memory import HistoryReader, StallMemory
+from simpleharness.adapters.libero.libero_rgb import prompt, toolkit_for
+from simpleharness.core.stall_memory import HistoryReader, StallMemory
 
 
 def restore(host, source, stop_id):
