@@ -89,7 +89,9 @@ def check_shared(receipts):
         profile = tuple(row.get(k) for k in ('adapter_sha256','guide_sha256','worker_sha256','motion','replies',
                         'budget_s','depth','camera_source','max_decisions'))
         require(None not in profile[:-1] and (name!='llm4robot' or profile[-1] in (60,120)),name)
-        profile += (row.get('layout_sha256'),)
+        profile += (row.get('layout_sha256'),row.get('precision_sha256'))
+        if (row.get('capabilities') or {}).get('precision_motion'):
+            require(bool(row.get('precision_sha256')), 'missing precision motion version')
         require(profiles.setdefault(name,profile)==profile,f'mixed {name} configuration')
         if name != 'llm4robot':
             limit = row.get('step_limit')

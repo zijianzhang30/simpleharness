@@ -10,7 +10,8 @@ from simpleharness.feedback import Feedback
 from simpleharness.manipulation import Hand, xyz
 from simpleharness.core.worker import worker
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix, quaternion
-from simpleharness.core.episode import loop
+from simpleharness.core.episode import loop, plain
+from . import precision
 from simpleharness.perception.compartments import check_region
 
 GUIDE = """Control one Panda arm called 'arm'. Send a Python Cell or FINISH.
@@ -72,7 +73,7 @@ These tools keep the gripper command. Never force a jam or close on a payload.
 """
 
 
-def program(with_layout=False, with_contact=False):
+def program(with_layout=False, with_contact=False, with_precision=False):
     source = (Path(__file__).resolve().parents[1]/'llm4robot/worker.py').read_text()
     prefix,mark,tail = source.partition('class Frame:')
     if not mark or 'env = dict(robo=robo' not in tail:
@@ -96,11 +97,14 @@ robo.slide=lambda delta,speed=.6,preview=False:contact_motion('slide',delta,None
 robo.swing=lambda hinge_xy,degrees,speed=.6,preview=False:contact_motion('swing',hinge_xy,degrees,speed,preview)
 robo.retreat=lambda preview=False:contact_motion('retreat',None,None,.5,preview)
 """
+    if with_precision:
+        layout_api += precision.API
+    guard = "if item.steps_used: " if with_precision else ""
     return prefix+"""
 memory = []
 def action(op,*args):
     item = SimpleNamespace(**request(op,*args))
-    memory.append(item)
+    """+guard+"""memory.append(item)
     return item
 robo = SimpleNamespace(
     state=lambda:request('state'),
@@ -113,7 +117,8 @@ env = dict(robo=robo, np=np, math=math, memory=memory)
 
 
 class Panda:
-    def __init__(self, toolkit, control_budget, *, review_actions=False, contact_motion=False):
+    def __init__(self, toolkit, control_budget, *, review_actions=False, contact_motion=False,
+                 precision_motion=False):
         self.source = self
         self.robot = toolkit._globals['robo']
         self.ticks = toolkit.robo._backend.env_steps
@@ -138,10 +143,15 @@ class Panda:
                 raise ValueError('Contact motion requires action review and calibrated depth')
             self.preview = toolkit._contact_preview
             self.panel = toolkit._panel
+        if precision_motion and not self.preview:
+            raise ValueError('Precision motion requires contact motion')
+        self.paired = precision.PairedFeedback(toolkit._globals['memory']) if precision_motion else None
 
     def enrich(self, packet, deadline):
         # Called only after the new camera pair has been captured.
         self.paused = False
+        if self.paired:
+            self.paired.enrich(packet)
         if self.recovery:
             packet['recovery'] = self.recovery
         if self.region_check and self.region_check['step'] == self.step:
@@ -177,6 +187,8 @@ class Panda:
         r = so3.measured(s.eef_quat)
         arm = dict(xyz=s.eef_pos,R=r,quat_wxyz=quaternion(r),gap=s.gripper_opening,
                    q=s.joint_pos,command=self.goal)
+        if self.paired:
+            arm.update(pose6=s.pose6, approach_axis=r[:,2], jaw_axis=r[:,1])
         return dict(step=self.step,remaining=self.limit-self.step,arm=arm,**self.feedback.state(self.hands()))
 
     def frame(self,name):
@@ -190,9 +202,14 @@ class Panda:
         return self.frames[name]
 
     def capture(self):
-        return {name:self.frame(name).rgb for name in ('agentview','wrist')}
+        images = {name:self.frame(name).rgb for name in ('agentview','wrist')}
+        if self.paired:
+            self.paired.capture(self.frame('agentview'),self.frame('wrist'),images)
+        return images
 
     def motion_path(self, args):
+        if self.paired and len(args) == 6:
+            return precision.path(self.current,args)
         if len(args) == 3:
             _, point, rotation = args
             kind, speed = 'move', 1.
@@ -230,7 +247,8 @@ class Panda:
             return dict(self.panel(self.frame(camera).id, box), step=self.step, camera=camera)
         if op == 'preview' and self.preview and args and args[0]=='arm':
             path, kind, speed = self.motion_path(args)
-            return dict(self.preview(path,speed), kind=kind, path=path)
+            options = {'relative':True} if kind=='delta' else {}
+            return dict(self.preview(path,speed,**options), kind=kind, path=path)
         if op == 'locate' and self.depth:
             name,pixel = args
             point = self.robot.pixel_to_3d(self.frame(name).id,pixel)
@@ -267,12 +285,18 @@ class Panda:
             if (self.recovery and self.recovery.get('repeat_blocked')
                     and np.linalg.norm(np.subtract(pose[:3],self.recovery['target'])) < .005):
                 raise ValueError('Repeated stall. Change approach or retreat to a clear point first')
-            if kind != 'move':
+            if kind in ('slide','swing','retreat'):
                 checked = self.preview(path,speed)
                 if not checked['ok']:
                     raise ValueError(f'No motion sent. {checked}')
                 options.update(speed=speed, via=path[:-1])
-            receipt = self.robot.move(pose=pose, **options)
+            if kind == 'delta':
+                # Preserve the native tolerance and hand-frame rotation semantics.
+                receipt = self.robot.move(delta=args[1], speed=speed)
+            elif kind in ('xyz','pose'):
+                receipt = self.robot.move(pose=pose, speed=speed, via=path[:-1])
+            else:
+                receipt = self.robot.move(pose=pose, **options)
         else:
             _,goal = args
             if self.review:
@@ -313,7 +337,8 @@ class Panda:
                     repeat_blocked=repeated, hint='Check support and clearance. Try a different contact or retreat.')
                 if self.preview:
                     diag = getattr(receipt,'diagnostic',None)
-                    if (kind not in ('move','slide') or len(pose)!=3 or stop!='stalled'
+                    if (kind not in ('move','slide','xyz','pose','delta') or len(path)>1
+                            or len(pose)!=3 or stop!='stalled'
                             or abs(extra['gap_delta_m']) >= .004 or getattr(diag,'possible_slip',False)):
                         measured['retreat_xyz'] = None
                     self.recovery.update(measured, step=self.step, slow=getattr(diag,'slow_channels',()),
@@ -327,14 +352,17 @@ class Panda:
             elif self.preview and self.step > start:
                 self.recovery = None
             self.paused = bool(stop)
+            if self.paired:
+                extra.update(self.paired.record(receipt, start, stop))
         return dict(ok=bool(receipt.ok and not stop),status=receipt.status,steps_used=self.step-start,
                     stopped=stop,error_m=receipt.error_m,
                     grip=self.feedback.update(self.step,after,before,stop),**extra)
 
 
 def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_source,spawn=worker,
-        review_actions=False,contact_motion=False):
-    ctrl = Panda(toolkit,control_budget,review_actions=review_actions,contact_motion=contact_motion)
+        review_actions=False,contact_motion=False,precision_motion=False):
+    ctrl = Panda(toolkit,control_budget,review_actions=review_actions,contact_motion=contact_motion,
+                 precision_motion=precision_motion)
     caps = dict(arms=['arm'],depth=ctrl.depth,sync=False,grip_measured=True,
                 feedback_resolution='native_command')
     def reviewed_reply(packet, images, deadline):
@@ -363,11 +391,16 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
         files = (perception/'panel.py', perception.parent/'manipulation/contact.py',
                  perception.parent/'manipulation/trajectory.py')
         layout_digest = hashlib.sha256(b'\0'.join([layout_digest.encode(), *(p.read_bytes() for p in files)])).hexdigest()
+    if precision_motion:
+        caps['precision_motion'] = True
+        guide += precision.GUIDE
     result = loop(ctrl,'libero-pro',instruction,reviewed_reply if review_actions else reply,
-                  record,program(bool(ctrl.layout),contact_motion),guide,turns,seconds,
+                  record,program(bool(ctrl.layout),contact_motion,precision_motion),guide,turns,seconds,
                   caps,'panda-native',spawn=spawn)
     if ctrl.layout:
         result['layout_sha256'] = layout_digest
+    if precision_motion:
+        result['precision_sha256'] = hashlib.sha256(Path(precision.__file__).read_bytes()).hexdigest()
     return dict(result,camera_source=camera_source,step_limit=control_budget)
 
 
@@ -402,6 +435,7 @@ def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start
 
                 def reply(packet,images,deadline):
                     toolkit._cell_index = packet['turn']
+                    packet = plain(packet)
                     record(dict(observation=packet))
                     snapshot = json.dumps(packet),tuple(_to_png(im) for im in images.values())
                     code = ''.join(planner(snapshot,Event(),monotonic()+deadline-perf_counter()))
@@ -410,7 +444,8 @@ def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start
 
                 result = run(toolkit,card.task_language,reply,record,control_budget=budget,
                              turns=args.turns,seconds=args.seconds,camera_source=camera_source,
-                             review_actions=args.review_actions,contact_motion=args.contact_motion)
+                             review_actions=args.review_actions,contact_motion=args.contact_motion,
+                             precision_motion=args.precision_motion)
         finally:
             planner.close()
         result.update(model=args.model,seed=cell.seed,task=cell.task,suite=cell.suite,
