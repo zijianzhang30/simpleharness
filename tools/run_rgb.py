@@ -102,7 +102,15 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     parser.add_argument("--no-prefetch", action="store_true", help="disable speculative planning in duplex")
     parser.add_argument("--no-stream", action="store_true", help="wait for full plans in duplex")
     parser.add_argument('--shared-harness',action='store_true',help='Use shared-v1 on a fresh LIBERO-Pro episode')
+    parser.add_argument('--review-actions',action='store_true',
+                        help='Enable monitored partial opening, stall recovery and visual review')
+    parser.add_argument('--contact-motion',action='store_true',
+                        help='Expose panel geometry, motion previews, short slides and hinge sweeps')
     args = parser.parse_args(argv)
+    if args.contact_motion and not args.review_actions:
+        parser.error('--contact-motion requires --review-actions')
+    if args.review_actions and (not args.shared_harness or not args.adaptive_motion):
+        parser.error('--review-actions requires --shared-harness and --adaptive-motion')
     if args.shared_harness:
         if args.paired_cells or args.duplex or args.planar or args.from_stall:
             parser.error('Choose a single execution loop')
@@ -311,7 +319,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
                                       dual_rgb=args.dual_rgb, segment_cells=args.segment_cells,
                                       describe_body=args.body_description, trajectory_motion=args.trajectory_motion,
                                       robot_model=args.robot_model, aligned_depth=args.aligned_depth,
-                                      cell_observations=observations, confirm_open=args.confirm_open,
+                                      cell_observations=observations, confirm_open=args.confirm_open or args.review_actions,
+                                      aperture_control=args.review_actions,
                                       planner=planner, transport=args.curobo_transport, **feedback)
         play.build_prompt = build_prompt
     if args.boot_only:

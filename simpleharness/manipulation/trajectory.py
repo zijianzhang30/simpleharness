@@ -273,8 +273,9 @@ def check_flight(state, target, via, options):
     current = _pose(dict(robot0_eef_pos=state.eef_pos, robot0_eef_quat=state.eef_quat), full)
     pitch, yaw = target[3:] if len(target) == 5 else (None, None)
     speed = _speed(options["step_clip"], options["pitch_step"], options["yaw_step"])
-    _plan(current, target[:3], pitch, yaw, target[3:] if full else None,
-          via, speed, options["tol"], options.get("max_steps", 150))
+    _, _, path = _plan(current, target[:3], pitch, yaw, target[3:] if full else None,
+                       via, speed, options["tol"], options.get("max_steps", 150))
+    return path.steps
 
 
 def track(driver, xyz, *, max_steps, target_pitch=None, target_yaw=None, gripper=-1., via=(), hand_angles=None, reference=None,
@@ -282,7 +283,7 @@ def track(driver, xyz, *, max_steps, target_pitch=None, target_yaw=None, gripper
     """Run inside one H2 move_pose invocation, using its cancellable, recorded step."""
     speed = _speed(step_clip, pitch_step, yaw_step)
     if (not all(isfinite(x) and x > 0 for x in (step_clip, pitch_step, yaw_step, tol, ori_tol))
-            or not .1 <= speed <= 1. or action_scale != .05 or gripper not in (-1, 1)
+            or not .1 <= speed <= 1. or action_scale != .05 or gripper not in (-1, 0, 1)
             or not 1 <= max_steps <= 150):
         raise ValueError("invalid LIBERO trajectory parameters")
     env = driver.env

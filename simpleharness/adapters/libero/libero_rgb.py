@@ -154,7 +154,7 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                 robot_model=False, aligned_depth=False, pixel_to_3d=False, motion_diagnostics=False,
                 adaptive_memory=False, recovery_birdview=False, cell_observations=None, enable_heightmap=True,
                 confirm_open=False, world_marks=False, dry_run_moves=False, region_measure=False, planner=None,
-                transport=False):
+                transport=False, aperture_control=False):
     if region_measure and not pixel_to_3d:
         raise ValueError("measure requires calibrated pixel_to_3d")
     if world_marks and not pixel_to_3d:
@@ -176,7 +176,10 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
     if segment_cells and not (adaptive_motion and settle_gripper and libero_tools is not None
                               and hasattr(libero_tools.LiberoPrimitives, "set_gripper")):
         raise ValueError("segmented Cells require adaptive motion and monitored gripper feedback")
-    if confirm_open and not segment_cells:
+    if aperture_control and not (adaptive_motion and trajectory_motion and settle_gripper and not transport
+                                 and libero_tools is not None and hasattr(libero_tools.LiberoPrimitives, "set_gripper")):
+        raise ValueError("Aperture control requires the monitored Panda trajectory controller")
+    if confirm_open and not (segment_cells or aperture_control):
         raise ValueError("opening confirmation requires monitored, segmented Cells")
     progress = None
     if adaptive_motion and (memory_mode != "M3" or joint_positions is None):
@@ -188,7 +191,8 @@ def toolkit_for(base, trace_path, *, joint_positions=None, memory_mode="M1", con
                                    trajectory=trajectory_motion)
     gripper_monitor = None
     if settle_gripper and libero_tools is not None and hasattr(libero_tools.LiberoPrimitives, "set_gripper"):
-        gripper_monitor = GripperMonitor(libero_tools.LiberoPrimitives, confirm_open=confirm_open)
+        gripper_monitor = GripperMonitor(libero_tools.LiberoPrimitives, confirm_open=confirm_open,
+                                         aperture_control=aperture_control)
 
     class RGBToolkit(base):
         def __init__(self, *args, initial_gripper=-1, **kwargs):

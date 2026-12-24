@@ -129,12 +129,17 @@ def estimate_holding(command, gaps):
 class GripperMonitor:
     """Run bounded single ticks inside one H2 set_gripper call and one ledger entry."""
 
-    def __init__(self, primitives, *, confirm_open=False):
+    def __init__(self, primitives, *, confirm_open=False, aperture_control=False):
         original = primitives.set_gripper
         if getattr(original, "_gap_checked", False):
             raise ValueError("gripper monitor already installed")
         self.samples = None
         self.confirm_open = confirm_open
+        # LIBERO reset settles with the hand open. Track issued increments, not
+        # finger width, which can be held back by an object during a squeeze.
+        self.aperture_control = aperture_control
+        self.open_ticks = 10
+        self.pulses = []
 
         @wraps(original)
         def monitored(driver, *, gripper=-1., steps=5):
@@ -146,9 +151,16 @@ class GripperMonitor:
                 raise ValueError("gripper steps must be positive")
             for _ in range(min(steps, GRIP_LIMIT)):
                 before = driver.recorded_frame_count()
-                result = original(driver, gripper=gripper, steps=1)
+                pulse = gripper
+                if self.aperture_control:
+                    target = round(5 * (1 - gripper))
+                    pulse = max(-1, min(1, self.open_ticks - target))
+                result = original(driver, gripper=pulse, steps=1)
                 if driver.recorded_frame_count() != before + 1:
                     raise RuntimeError("missing gripper control tick")
+                if self.aperture_control:
+                    self.open_ticks -= pulse
+                    self.pulses.append(pulse)
                 gap = float(driver._last_obs_gripper)
                 if not isfinite(gap) or not 0 <= gap <= .085:
                     raise RuntimeError("invalid measured gripper opening")
@@ -165,9 +177,14 @@ class GripperMonitor:
         primitives.set_gripper = monitored
 
     def settled(self, command, samples):
+        if self.aperture_control:
+            if (self.open_ticks != round(5 * (1 - command)) or
+                    self.pulses[-GAP_WINDOW:] != [0] * GAP_WINDOW):
+                return False
         return gripper_settled(samples, require_open=self.confirm_open and command == -1)
 
     def drive(self, robot, command, remaining):
+        self.pulses.clear()
         limit = GRIP_LIMIT if remaining is None else min(GRIP_LIMIT, remaining)
         if limit <= 0:
             return None, []

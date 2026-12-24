@@ -78,7 +78,10 @@ def check_shared(receipts):
         require(name in expected and row.get('backend')=='simpleharness-aligned' and
                 row.get('motion')==expected[name] and row.get('harness_version')=='shared-v1'
                 and row.get('skill') is False,name)
-        for key in ('core_sha256','adapter_sha256','guide_sha256','worker_sha256'):
+        hashes = ['core_sha256','adapter_sha256','guide_sha256','worker_sha256']
+        if (row.get('capabilities') or {}).get('compartments'):
+            hashes.append('layout_sha256')
+        for key in hashes:
             digest = row.get(key,'')
             require(isinstance(digest,str) and len(digest)==64 and all(c in '0123456789abcdef' for c in digest),key)
         core = core or row['core_sha256']
@@ -86,6 +89,7 @@ def check_shared(receipts):
         profile = tuple(row.get(k) for k in ('adapter_sha256','guide_sha256','worker_sha256','motion','replies',
                         'budget_s','depth','camera_source','max_decisions'))
         require(None not in profile[:-1] and (name!='llm4robot' or profile[-1] in (60,120)),name)
+        profile += (row.get('layout_sha256'),)
         require(profiles.setdefault(name,profile)==profile,f'mixed {name} configuration')
         if name != 'llm4robot':
             limit = row.get('step_limit')

@@ -67,7 +67,7 @@ class Transition:
     relative: bool
     request: tuple
     target: tuple
-    gripper_command: int
+    gripper_command: float
     actual_delta: tuple | None
     actual_rotation: tuple | None
     opening_delta: float | None
@@ -87,6 +87,12 @@ class Transition:
             return False
         if self.action == "move":
             return self.status == "reached" and bool(self.reached)
+        if -1 < self.gripper_command < 1:
+            # A partial position is never evidence of grasping an object.
+            gap = getattr(self, "opening_m", None)
+            target = .008 * round(5 * (1 - self.gripper_command))
+            return (self.status == "commanded" and getattr(self, "settled", None) is True
+                    and gap is not None and abs(gap - target) <= .004)
         return (self.status == "commanded" and getattr(self, "settled", None) is True
                 and (self.gripper_command == -1 or getattr(self, "holding", None) is True))
 
@@ -329,6 +335,21 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
              n=len(region.points) if region else 0, center=region and region.center,
              size=region and region.size, yaw=region and region.yaw)
         return region
+
+    def layout(frame_id, box):
+        from simpleharness.perception.compartments import compartments
+        f, cam = calibrated_frame(frame_id)
+        result = compartments(cam, f._depth, box)
+        note("compartments", frame=f.id, camera=f.camera, step=f.state.step,
+             box=result['box_rc'], count=len(result['openings']))
+        return result
+
+    def panel_geometry(frame_id, box):
+        from simpleharness.perception.panel import panel
+        f, cam = calibrated_frame(frame_id)
+        result = panel(cam, f._depth, box)
+        note("panel", frame=f.id, camera=f.camera, step=f.state.step, **result)
+        return result
 
     def heightmap(frame_id, center_xy, *, n=41, cell_m=.01):
         f, cam = calibrated_frame(frame_id)
@@ -593,8 +614,9 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 if via:
                     progress.via = via
                 try:
+                    # Zero keeps a partial setpoint while the arm is moving.
                     result = robot.move_pose(xyz=list(target[:3]), target_pitch=pitch, target_yaw=yaw,
-                                             gripper=command, **options)
+                                             gripper=0 if -1 < command < 1 else command, **options)
                 finally:
                     if reference is not None:
                         progress.reference = None
@@ -615,7 +637,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 remaining = None if control_budget is None else control_budget - count
                 result, gaps = gripper_monitor.drive(robot, command, remaining)
                 backend_status = getattr(result, "status", None)
-                note("gripper_progress", transition=len(transitions), gaps_m=gaps)
+                pulses = dict(pulses=list(gripper_monitor.pulses)) if getattr(gripper_monitor,'aperture_control',False) else {}
+                note("gripper_progress", transition=len(transitions), gaps_m=gaps, **pulses)
             else:
                 result = robot.set_gripper(gripper=command)
                 backend_status = getattr(result, "status", None)
@@ -698,7 +721,9 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                 if grip is not None and steps and not error:
                     held = command
                 holding = None
-                if settled:
+                if -1 < command < 1:
+                    holding = None
+                elif settled:
                     holding = estimate_holding(command, gaps[-GAP_WINDOW:])
                 elif not monitored_grip and not error and steps and backend_status not in ("blocked", "timeout"):
                     holding = estimate_holding(command, progress.gaps)
@@ -791,6 +816,37 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
     def gripper(command):
         return execute("gripper", (_grip(command),))
 
+    def aperture(fraction):
+        if (type(fraction) not in (float, int) or not 0 <= fraction <= 1):
+            raise ValueError("Use a finite gripper opening from 0 to 1")
+        return execute("gripper", (1 - round(10 * fraction) / 5,))
+
+    def preview_path(points, speed):
+        """Check the same reach witnesses and trajectory limits as adaptive_move."""
+        current = state()
+        previous = current.eef_pos
+        for i, point in enumerate(points):
+            if dist(previous[:2],point[:2]) > .30:
+                return dict(ok=False, status='split_planar_move', waypoint=i)
+            status = reach_status(current, point, tolerance)
+            if status != 'verified':
+                return dict(ok=False, status=status, waypoint=i)
+            previous = point
+        options = dict(step_clip=.02*speed, pitch_step=.08*speed, yaw_step=.08*speed,
+                       tol=tolerance, max_steps=150)
+        try:
+            steps = check_flight(current,points[-1],points[:-1],options)
+        except FlightRejected as exc:
+            return dict(ok=False, status='rejected', detail=str(exc))
+        left = min(150,control_budget-control_steps()) if control_budget is not None else 150
+        return dict(ok=steps<=left, status='verified' if steps<=left else 'over_budget',
+                    planned_steps=steps)
+
+    if getattr(gripper_monitor,'aperture_control',False) and not transport:
+        toolkit._set_aperture = aperture
+        if adaptive and getattr(progress, "trajectory", False):
+            toolkit._contact_preview = preview_path
+
     queue = PhaseQueue(state, adaptive_move, gripper)
     memory = SimpleNamespace(read=read, search=search, model_state={})
     toolkit._globals.update(robo=SimpleNamespace(observe=observe, state=state,
@@ -798,6 +854,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                             look=look, memory=memory)
     if camera_reader is not None and depth_reader is not None:
         toolkit._globals["robo"].pixel_to_3d = pixel_to_3d
+        toolkit._compartments = layout
+        toolkit._panel = panel_geometry
         if region_measure:
             toolkit._globals["robo"].measure = measure
         if enable_heightmap:
