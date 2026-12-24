@@ -179,6 +179,8 @@ class ProgressMonitor:
         if trajectory and not adaptive:
             raise ValueError("trajectory tracking requires adaptive motion")
         self.trajectory = trajectory
+        self.via = ()
+        self.hand_angles = None
         original = primitives.move_pose
         if getattr(original, "_progress_checked", False):
             raise ValueError("progress monitor already installed")
@@ -202,7 +204,8 @@ class ProgressMonitor:
                 raise RuntimeError("M3 requires H2's per-step recording")
             if self.trajectory:
                 from .trajectory import track
-                result, self.samples = track(driver, xyz, max_steps=min(150, int(max_steps)), **kwargs)
+                result, self.samples = track(driver, xyz, via=self.via, hand_angles=self.hand_angles,
+                                             max_steps=min(150, int(max_steps)), **kwargs)
                 return result
             tolerances = (kwargs.get("tol", .012),) + (kwargs.get("ori_tol", .05),) * 2
             args = xyz, kwargs.get("target_pitch"), kwargs.get("target_yaw")

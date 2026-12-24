@@ -6,6 +6,7 @@ from math import atan2, cos, dist, sin
 import numpy as np
 
 from .rgb import RobotState
+from . import so3
 
 
 # robosuite Panda joint origins, fixed quarter turns about x, and hinge limits (m, rad).
@@ -85,6 +86,10 @@ def _task(q, base, target):
     # Differentiate the two atan2 readings used by the H2 pose servo.
     r = rot @ r
     axes = axes @ rot.T
+    if len(target) == 6:
+        # Each revolute joint contributes its measured world axis to the angular Jacobian.
+        turn = so3.log(so3.hand(target[3:]) @ r.T)
+        return np.r_[error, .1*turn], np.vstack((jac.T, .1*axes.T))
     angles, gradients = [], []
     for column, axis, sign in ((2, 2, -1), (0, 0, 1)):
         u, v = sign*r[axis, column], r[1, column]
@@ -123,7 +128,9 @@ class PandaReach:
             current = np.clip(seed, _LOW, _HIGH)
             for _ in range(48):
                 error, jac = _task(current, self.base, target)
-                if np.linalg.norm(error[:3]) <= tolerance and np.all(np.abs(error[3:]) <= .005):
+                angular_ok = (np.linalg.norm(error[3:]) <= .005 if len(target) == 6
+                              else np.all(np.abs(error[3:]) <= .005))
+                if np.linalg.norm(error[:3]) <= tolerance and angular_ok:
                     return "verified"
                 step = jac.T @ np.linalg.solve(jac @ jac.T + .0004*np.eye(len(error)), error)
                 current = np.clip(current + step / max(1., np.max(abs(step))/.2), _LOW, _HIGH)
