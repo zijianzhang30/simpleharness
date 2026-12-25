@@ -167,7 +167,9 @@ class Panda:
                 'closure. If occluded or wrong, inspect or correct. Otherwise return FINISH.')
             if self.paired:
                 packet['visual_check'] += (
-                    ' Verify object identity, support, release and every requested relation. '
+                    ' Compare initial_fixed and any lift_fixed_<step> views with the current scene. '
+                    'Could a requested item still be at its source? Check markings on similar items. '
+                    'Depth alone cannot identify them. Verify support, release and all relations. '
                     'Compare robo.measure crops or locate the object and target edges. '
                     'If a goal is unmet, correct it when safe within remaining steps.')
                 if self.review_views:
@@ -312,6 +314,9 @@ class Panda:
                                      opening=opening, camera=camera, pixel_rc=pixel, step=self.step)
             if self.paired and point is not None:
                 self.paired.finish.measured_at = self.step
+                walls = layout['openings'][opening]['wall_z_m']
+                self.region_check.update(point_z_m=round(point[2],4),
+                    above_walls_m=[round(point[2]-z,4) for z in walls])
             return self.region_check
         if op not in ('move','gripper') or not args or args[0]!='arm':
             raise ValueError('Unsupported operation or arm')
@@ -331,7 +336,7 @@ class Panda:
             if self.paired:
                 limit = precision.planar_limit(self.current.eef_pos, path)
                 if limit:
-                    raise ValueError(f'No motion sent. Check clearance and preview shorter legs. {limit}')
+                    raise ValueError(f'No motion sent. Check clearance and preview separate moves. {limit}')
             if kind in ('slide','swing','retreat'):
                 checked = self.preview(path, speed, relative=True) if fine is not None else self.preview(path, speed)
                 if not checked['ok']:

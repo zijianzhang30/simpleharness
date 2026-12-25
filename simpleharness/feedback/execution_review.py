@@ -1,4 +1,5 @@
 """Episode-local checks based on measured hand motion and public camera images."""
+from collections import deque
 from dataclasses import dataclass
 from math import dist
 
@@ -47,6 +48,8 @@ class FinishReview:
 
     def __init__(self):
         self.initial = self.before_open = None
+        self.lifts = deque(maxlen=2)
+        self.opening_seen = False
         self.measured_at = self.reviewed_at = None
         self.reminded = False
 
@@ -54,8 +57,17 @@ class FinishReview:
         if self.initial is None:
             self.initial = (step, fixed.copy())
 
+    def closing(self):
+        self.opening_seen = False
+
+    def lifted(self, step, fixed):
+        self.lifts.append((step, fixed.copy()))
+
     def opening(self, step, fixed):
-        self.before_open = (step, fixed.copy())
+        # A later full open after a partial release may show an empty hand.
+        if not self.opening_seen:
+            self.before_open = (step, fixed.copy())
+            self.opening_seen = True
 
     def request(self, step, replies_left, steps_left):
         if replies_left <= 1 or steps_left <= 0:
@@ -74,7 +86,9 @@ class FinishReview:
 
     def references(self, step):
         refs = {}
-        for label, frame in [('initial_fixed', self.initial), ('before_open_fixed', self.before_open)]:
+        frames = [('initial_fixed', self.initial), ('before_open_fixed', self.before_open)]
+        frames.extend((f'lift_fixed_{t}', (t, rgb)) for t, rgb in self.lifts)
+        for label, frame in frames:
             if frame is not None and frame[0] < step and frame[0] not in refs:
                 refs[frame[0]] = (label, frame[1])
         return {label: image for label, image in refs.values()}

@@ -50,6 +50,20 @@ class ContactGeometry(unittest.TestCase):
         for c,d in ((cam, depth*0),(Camera(K,np.eye(4),80,60),depth)):
             self.assertEqual(panel(c,d,box)['status'], 'insufficient_evidence')
 
+    def test_oblique_panel_with_short_adjacent_but_long_central_baselines(self):
+        # One row covers 30 mm of height, two span more than the edge guard.
+        cam = Camera([[250,0,40],[0,33,3],[0,0,1]],
+                     [[0,0,1,0],[1,0,0,0],[0,1,0,0],[0,0,0,1]],80,7)
+        box = (0,0,7,80)
+        depth = np.ones((7,80))
+        face = panel(cam,depth,box)
+        self.assertEqual(face['status'],'candidate')
+        np.testing.assert_allclose(face['normal_xy'],[-1,0])
+        # No contiguous vertical support across gaps or a row of isolated pixels.
+        for bad in (np.where(np.indices(depth.shape)[0]%2,1.,1.2),
+                    np.where(np.indices(depth.shape)[0]%2,1.,np.nan)):
+            self.assertEqual(panel(cam,bad,box)['status'],'insufficient_evidence')
+
 
 def fixture():
     kit = Host()

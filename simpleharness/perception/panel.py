@@ -14,15 +14,22 @@ def panel(camera, depth, box):
     crop = depth[top:bottom,left:right]
     grid = np.full((*crop.shape,3), np.nan)
     grid[np.isfinite(crop) & (crop > 0)] = region.points
-    # Local normals suppress tables, and short baselines across depth breaks
-    # are rejected so the silhouette alone cannot define a panel.
-    du = grid[2:,1:-1] - grid[:-2,1:-1]
-    dv = grid[1:-1,2:] - grid[1:-1,:-2]
-    n = np.cross(du,dv)
-    valid = ((np.linalg.norm(du,axis=2)<.04) & (np.linalg.norm(dv,axis=2)<.04)
-             & (np.abs(n[...,2]) < .35*np.linalg.norm(n,axis=2)))
-    points = grid[1:-1,1:-1][valid]
-    points = points[np.isfinite(points).all(axis=1)]
+    # A grazing view may show only two adjacent columns of the same face.
+    # Require a full 2x2 patch with short edges and two upright triangles.
+    a, b = grid[:-1,:-1], grid[:-1,1:]
+    c, d = grid[1:,:-1], grid[1:,1:]
+
+    def upright(du, dv):
+        n = np.cross(du, dv)
+        return ((np.linalg.norm(du,axis=2)<.04) & (np.linalg.norm(dv,axis=2)<.04)
+                & (np.abs(n[...,2]) < .35*np.linalg.norm(n,axis=2)))
+
+    patch = upright(b-a, c-a) & upright(c-d, b-d)
+    valid = np.zeros(crop.shape, dtype=bool)
+    for i in (0,1):
+        for j in (0,1):
+            valid[i:i+patch.shape[0], j:j+patch.shape[1]] |= patch
+    points = grid[valid]
     if len(points) < 35:
         return unknown
 

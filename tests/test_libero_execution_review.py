@@ -14,7 +14,7 @@ from test_contact_motion import fixture
 from test_trajectory import Driver
 
 
-def make_controller(frozen=False, precision_motion=True):
+def make_controller(frozen=False, precision_motion=True, native_preview=False):
     class Servo(Driver):
         pass
 
@@ -31,13 +31,15 @@ def make_controller(frozen=False, precision_motion=True):
              image=lambda *a, **k: np.full((9,12,3), ticks(), np.uint8),
              _backend=NS(env_steps=ticks))
     host = NS(_globals={}, _cell_index=1, robo=raw)
-    bind_rgb(host, control_steps=ticks, control_budget=150, progress=monitor,
+    bind_rgb(host, gripper_monitor=NS(aperture_control=True) if native_preview else None,
+             control_steps=ticks, control_budget=150, progress=monitor,
              preflight=lambda *args: 'verified', dual_rgb=True,
              depth_reader=lambda *args: np.ones((9,12)),
              camera_reader=lambda *args: Camera(np.eye(3),np.eye(4),12,9))
     host.driver = driver
     host._set_aperture = lambda goal: None
-    host._contact_preview = lambda p, speed, **opts: dict(ok=True, options=opts)
+    if not native_preview:
+        host._contact_preview = lambda p, speed, **opts: dict(ok=True, options=opts)
     ctrl = policy.Panda(host,150,review_actions=True,contact_motion=True,
                         precision_motion=precision_motion)
     return host, ctrl
@@ -68,9 +70,33 @@ class ExecutionReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'split_planar_move'):
             ctrl.dispatch('move',args)
         args[-1] = [preview['midpoint_xyz']]
-        self.assertTrue(ctrl.dispatch('preview',args)['ok'])
+        # The native move_pose checks start-to-goal even with a via point.
+        self.assertEqual(ctrl.dispatch('preview',args)['scope'],'command')
+        with self.assertRaisesRegex(ValueError,'separate'):
+            ctrl.dispatch('move',args)
         self.assertEqual(ctrl.step,0)
         self.assertFalse(ctrl.paired.history)
+
+    def test_native_preview_and_move_reject_long_command_even_with_short_legs(self):
+        host, ctrl = make_controller(native_preview=True)
+        path = [[.20,0,0],[.405,0,0]]
+        self.assertEqual(host._contact_preview(path,1.)['status'],'split_planar_move')
+        with self.assertRaisesRegex(ValueError,'split_planar_move'):
+            ctrl.robot.move(pose=path[-1],via=path[:-1])
+        self.assertFalse(host.driver.log)
+        for point in path:
+            args = ['arm',point,None,'xyz',1.,[]]
+            self.assertTrue(ctrl.dispatch('preview',args)['ok'])
+            self.assertTrue(ctrl.dispatch('move',args)['ok'])
+
+    def test_planar_limit_checks_legs_and_endpoint_not_accumulated_length(self):
+        for extra in ([],[0,0],[0,0,0]):
+            route = [[.18,.08,0]+extra,[.30,0,0]+extra]
+            self.assertIsNone(precision.planar_limit([0,0,0],route))
+            route[-1][0] = .31
+            self.assertEqual(precision.planar_limit([0,0,0],route)['scope'],'command')
+            route[-1][0] = -.22
+            self.assertEqual(precision.planar_limit([0,0,0],route)['waypoint'],1)
 
     def test_tail_reversal_blocks_forward_only_after_sustained_translation_lag(self):
         diag = NS(slow_channels=['translation'], recent_ticks=5, xyz_gain_m=-.003,
@@ -173,6 +199,48 @@ class ExecutionReview(unittest.TestCase):
                           review_actions=True,contact_motion=True,precision_motion=True)
         self.assertEqual(result['turns'],5)
         self.assertEqual(result['step'],ticks())
+
+    def test_each_lift_and_first_release_survive_a_later_full_open(self):
+        def read(frame, camera):
+            self.assertEqual(camera, 'agentview')
+            return NS(rgb=np.full((2,2,3),frame,np.uint8))
+        paired = precision.PairedFeedback(NS(read=read))
+        def action(step, kind, gap, new_gap, z, holding):
+            receipt = NS(action=kind, before=step, after=step+1, steps=1,
+                         holding=holding, status='commanded' if kind=='gripper' else 'reached')
+            paired.after_action(receipt, step, NS(gap_m=gap),
+                NS(gap_m=new_gap, squeezing=new_gap<.05, position=(0,0,z)), None)
+        for i in (0,10,20):
+            action(i,'gripper',.08,.04,.1,True)
+            action(i+1,'move',.04,.04,.11,True)
+            self.assertFalse(paired.check_lift)
+            action(i+2,'move',.04,.04,.15,True)
+            packet = {}
+            paired.enrich(packet)
+            self.assertIn('lift_check',packet)
+            action(i+3,'move',.04,.04,.18,True)
+            self.assertFalse(paired.check_lift)
+            action(i+4,'gripper',.04,.055,.18,None)
+            action(i+5,'gripper',.055,.08,.22,False)
+        refs = paired.finish.references(26)
+        self.assertEqual(set(refs),{'before_open_fixed','lift_fixed_13','lift_fixed_23'})
+        self.assertTrue((refs['before_open_fixed']==24).all())
+        self.assertTrue((refs['lift_fixed_13']==13).all())
+        action(26,'gripper',.08,.04,.1,True)
+        action(27,'move',.04,.002,.16,False)
+        self.assertFalse(paired.check_lift)
+        self.assertEqual(set(paired.finish.references(28)),set(refs))
+
+    def test_inside_xy_does_not_imply_vertical_clearance(self):
+        ctrl = policy.Panda(fixture(),60,review_actions=True,contact_motion=True,
+                            precision_motion=True)
+        ctrl.layouts[0] = dict(step=0, axes_uv=[[1,0],[0,1]], openings=[
+            dict(center_xy_m=[1,1],span_uv_m=[.2,.2],wall_z_m=[.95,1.,1.1,.97])])
+        check = ctrl.dispatch('check_region',[0,0,'agentview',[1,1]])
+        self.assertEqual(check['status'],'inside_xy')
+        self.assertEqual(check['above_walls_m'],[.05,0.,-.1,.03])
+        ctrl.robot.pixel_to_3d = lambda *args: None
+        self.assertNotIn('above_walls_m',ctrl.dispatch('check_region',[0,0,'agentview',[1,1]]))
 
     def test_review_frames_are_isolated_and_retry_is_bounded(self):
         review=FinishReview()

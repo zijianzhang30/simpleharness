@@ -1,6 +1,7 @@
 """Optional LIBERO-only fine motion and paired feedback for the shared loop."""
 from collections import deque
 from dataclasses import asdict
+from math import ceil, dist, isfinite
 
 import numpy as np
 
@@ -24,14 +25,19 @@ append a local hand rotation VECTOR [rx,ry,rz] in radians (norm at most pi).
 Translation tolerance for delta and short straight XYZ corrections without
 rotation or waypoints is 20% of distance, clipped to 2-12 mm.
 Use speed 0.1 to 1. For clear travel, via=[p1,p2] blends absolute waypoints
-of the same length as the goal. Keep each planar leg within 0.30 m.
+of the same length as the goal. Limit each leg and the overall start-to-goal
+XY displacement to 0.30 m per call. A via point cannot extend this limit.
 Use move(...,preview=True) for reach and nominal steps. It cannot see collisions.
-On split_planar_move, check clearance before using any suggested midpoint.
-Preview the revised route. Reposition first if the direct line is obstructed.
-Inspect actual_delta, diagnostic, gap and both views. If review adds images,
-they show the pre-stall agentview and wrist after the two current views.
-Before grasping, check the object's full extent and whether its final orientation
-allows the next action. Choose an interior landing point with clearance.
+On split_planar_move, preview separate calls. Check clearance and the measured
+endpoint after each move. Reposition first if the direct line is obstructed.
+Inspect actual_delta, diagnostic, gap and both views. Stall reviews can append
+the previous camera pair. For finish comparisons follow image_order.
+Before grasping, compare similar objects by markings and shape. If unsure,
+inspect from another angle. After a short lift, verify identity before carrying.
+Check the full extent in its intended orientation against the opening and sweep.
+For check_region, above_walls_m is sample Z minus each visible wall height
+(-u,+u,-v,+v). Check high points and both ends before closing. Positive values
+flag protrusion above that wall. XY alone cannot verify clearance or identity.
 After release measure placement again relative to the support. Check every
 object and relation. Correct visible errors when practical within budget.
 robo.measure(camera,(top,left,bottom,right),z_band=None) summarizes the
@@ -114,18 +120,24 @@ def stall_advice(diag, blocked):
 
 
 def planar_limit(start, path):
-    """Match the Panda leg limit before allocating a native transition."""
+    """Check flight legs and the independent move_pose start-to-goal guard."""
+    limit = .30
+    previous = start
     for index, end in enumerate(path):
-        distance = float(np.linalg.norm(np.subtract(end[:2], start[:2])))
-        if not np.isfinite(distance):
+        distance = dist(previous[:2], end[:2])
+        if not isfinite(distance):
             raise ValueError('Invalid planar distance')
-        if distance > .30:
-            result = dict(ok=False, status='split_planar_move', waypoint=index,
-                          min_legs=int(np.ceil(distance/.30)))
-            if len(path) == 1 and len(end) == 3 and distance <= .60:
-                result['midpoint_xyz'] = ((np.asarray(start) + end) / 2).tolist()
+        if distance > limit:
+            result = dict(ok=False, status='split_planar_move', scope='leg',
+                          waypoint=index, min_legs=ceil(distance/limit))
+            if len(path) == 1 and len(end) == 3 and distance <= 2*limit:
+                result['midpoint_xyz'] = ((np.asarray(start[:3]) + end) / 2).tolist()
             return result
-        start = end
+        previous = end
+    distance = dist(start[:2], previous[:2])
+    if distance > limit:
+        return dict(ok=False, status='split_planar_move', scope='command',
+                    min_legs=ceil(distance/limit), detail='Split into separate move calls. Recheck after each move.')
     return None
 
 
@@ -149,6 +161,8 @@ class PairedFeedback:
         self.finish = execution_review.FinishReview()
         self.stall = None
         self.review_request = None
+        self.grasp_z = None
+        self.check_lift = False
 
     def blocked(self, state, path):
         return (self.stall is not None and len(path[0]) == 3
@@ -157,8 +171,22 @@ class PairedFeedback:
     def after_action(self, receipt, start, before, after, path):
         if not receipt.steps:
             return
-        if receipt.action == 'gripper' and after.gap_m - before.gap_m > .004:
-            self.finish.opening(start, self.read(frame=receipt.before, camera='agentview').rgb)
+        if receipt.action == 'gripper' or receipt.holding is False:
+            self.check_lift = False
+            self.grasp_z = None
+        if receipt.action == 'gripper':
+            if after.gap_m - before.gap_m > .004:
+                self.finish.opening(start, self.read(frame=receipt.before, camera='agentview').rgb)
+            elif before.gap_m - after.gap_m > .004 or after.squeezing:
+                self.finish.closing()
+                if after.squeezing and receipt.holding is True:
+                    self.grasp_z = after.position[2]
+        elif (self.grasp_z is not None and receipt.holding is True
+              and receipt.after is not None and after.position[2] - self.grasp_z >= .03):
+            self.finish.lifted(start + receipt.steps,
+                               self.read(frame=receipt.after, camera='agentview').rgb)
+            self.check_lift = True
+            self.grasp_z = None
         if (receipt.status == 'stalled' and receipt.action == 'move'
                 and len(path) == 1 and len(path[0]) == 3):
             diag = getattr(receipt, 'diagnostic', None)
@@ -193,6 +221,11 @@ class PairedFeedback:
 
     def enrich(self, packet):
         packet['measured_actions'] = list(self.history)
+        if self.check_lift:
+            packet['lift_check'] = (
+                'Check the lifted item against the requested identity and similar items left '
+                'behind. Verify orientation and clearance for insertion and any later closure.')
+            self.check_lift = False
         if self.review_request:
             packet['finish_review'] = self.review_request
             self.review_request = None

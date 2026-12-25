@@ -15,6 +15,7 @@ from simpleharness.manipulation.planning import PlanRejected
 from simpleharness.core.phases import LIMIT, PhaseQueue
 from simpleharness.manipulation.trajectory import FlightRejected, check_flight
 from simpleharness.manipulation import so3
+from .precision import planar_limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,11 +520,10 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
                     options["max_steps"] = min(150, remaining)
                 check = reach_status(s, target, tol)
                 if via:
-                    previous = s.eef_pos
-                    for point in (*via, target):
-                        if dist(previous[:2], point[:2]) > .30:
-                            raise ValueError("flight leg exceeds planar limit")
-                        previous = point
+                    limit = planar_limit(s.eef_pos, (*via, target))
+                    if limit:
+                        raise ValueError(f"No motion sent. {limit}")
+                    for point in via:
                         if check == "verified":
                             check = reach_status(s, point, tol)
                 if via and check == "verified" and remaining != 0:
@@ -824,15 +824,14 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
     def preview_path(points, speed, *, relative=False):
         """Check the same reach witnesses and trajectory limits as adaptive_move."""
         current = state()
-        previous = current.eef_pos
-        tol = min(tolerance,max(.002,.2*dist(previous,points[-1][:3]))) if relative else tolerance
+        limit = planar_limit(current.eef_pos, points)
+        if limit:
+            return limit
+        tol = min(tolerance,max(.002,.2*dist(current.eef_pos,points[-1][:3]))) if relative else tolerance
         for i, point in enumerate(points):
-            if dist(previous[:2],point[:2]) > .30:
-                return dict(ok=False, status='split_planar_move', waypoint=i)
             status = reach_status(current, point, tol)
             if status != 'verified':
                 return dict(ok=False, status=status, waypoint=i)
-            previous = point
         options = dict(step_clip=.02*speed, pitch_step=.08*speed, yaw_step=.08*speed,
                        tol=tol, max_steps=150)
         try:
