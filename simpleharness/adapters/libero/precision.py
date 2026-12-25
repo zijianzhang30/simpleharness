@@ -32,8 +32,14 @@ On split_planar_move, preview separate calls. Check clearance and the measured
 endpoint after each move. Reposition first if the direct line is obstructed.
 Inspect actual_delta, diagnostic, gap and both views. Stall reviews can append
 the previous camera pair. For finish comparisons follow image_order.
-Before grasping, compare similar objects by markings and shape. If unsure,
-inspect from another angle. After a short lift, verify identity before carrying.
+Use frame_ids or f=robo.observe(camera) and f.id for saved views in this episode.
+look(id, crop=(top,left,bottom,right), zoom=4, marks=[(row,col)]) displays RGB
+in the next observation after the camera views. All keywords are optional.
+Use an ID or list of IDs, integer zoom 1..8, original pixel coordinates and
+exclusive bottom/right. See image_order and look_views. Depth queries still
+use the current full frame. Crops cannot confirm current positions after motion.
+Before grasping, zoom in on similar items and compare markings and shape.
+After a short lift, verify identity against remaining items before carrying.
 Check the full extent in its intended orientation against the opening and sweep.
 For check_region, above_walls_m is sample Z minus each visible wall height
 (-u,+u,-v,+v). Check high points and both ends before closing. Positive values
@@ -52,6 +58,10 @@ An open gripper, a moved hand or a single inside pixel cannot prove completion.
 
 # The worker only sends values. All validation and actuation stay on the host.
 API = """
+def look(ids, *, crop=None, zoom=1, marks=()):
+    request('look',ids,crop,zoom,marks)
+robo.observe=lambda camera='agentview':SimpleNamespace(
+    id=request('frame_id',camera),camera=camera,rgb=request('image',camera))
 def precise_move(arm='arm',xyz=None,rot=None,*,pose=None,delta=None,speed=1.,via=(),preview=False):
     if type(preview) is not bool or sum(v is not None for v in (xyz,pose,delta))!=1:
         raise ValueError('Use exactly one of xyz, pose or delta and a boolean preview')

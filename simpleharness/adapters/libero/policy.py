@@ -13,6 +13,7 @@ from simpleharness.core.worker import worker
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix, quaternion
 from simpleharness.core.episode import loop, plain
 from . import precision
+from .rgb import _view
 from simpleharness.perception.compartments import check_region
 
 GUIDE = """Control one Panda arm called 'arm'. Send a Python Cell or FINISH.
@@ -100,6 +101,7 @@ robo.retreat=lambda preview=False:contact_motion('retreat',None,None,.5,preview)
 """
     if with_precision:
         layout_api += precision.API
+    exports = "env['look'] = look\n" if with_precision else ""
     guard = "if item.steps_used: " if with_precision else ""
     return prefix+"""
 memory = []
@@ -114,7 +116,7 @@ robo = SimpleNamespace(
     move=lambda arm,xyz,rot=None:action('move',arm,xyz,rot),
     gripper=lambda arm,opening:action('gripper',arm,opening))"""+layout_api+"""
 env = dict(robo=robo, np=np, math=math, memory=memory)
-"""+tail.split('env = dict(robo=robo, np=np, math=math, memory=memory)',1)[1]
+"""+exports+tail.split('env = dict(robo=robo, np=np, math=math, memory=memory)',1)[1]
 
 
 class Panda:
@@ -135,7 +137,8 @@ class Panda:
         self.recovery = None
         self.paused = False
         self.review_step = None
-        self.review_views = []
+        self.requested_views = []
+        self.view_info = {}
         self.layout = getattr(toolkit, '_compartments', None) if self.review and self.depth else None
         self.layouts = {}
         self.region_check = None
@@ -156,6 +159,8 @@ class Panda:
         self.paused = False
         if self.paired:
             self.paired.enrich(packet)
+            packet.update(self.view_info)
+            self.view_info = {}
         if self.recovery:
             packet['recovery'] = self.recovery
         if self.region_check and self.region_check['step'] == self.step:
@@ -172,9 +177,6 @@ class Panda:
                     'Depth alone cannot identify them. Verify support, release and all relations. '
                     'Compare robo.measure crops or locate the object and target edges. '
                     'If a goal is unmet, correct it when safe within remaining steps.')
-                if self.review_views:
-                    packet['image_order'] = self.review_views
-                    self.review_views = []
             if self.layouts:
                 packet['visual_check'] += ' Verify the placed object against the chosen pre-placement opening with robo.check_region.'
 
@@ -222,8 +224,47 @@ class Panda:
             self.paired.finish.observe(self.step, images['agentview'])
             if self.paired.review_request == 'compare':
                 images.update(self.paired.finish.references(self.step))
-                self.review_views = list(images)
+            self.view_info = dict(frame_ids={name:f.id for name,f in self.frames.items()})
+            if self.requested_views:
+                self.view_info['look_views'] = [meta for meta,_ in self.requested_views]
+                images.update((meta['name'],view) for meta,view in self.requested_views)
+                self.requested_views.clear()
+            if len(images) > 2:
+                self.view_info['image_order'] = list(images)
         return images
+
+    def queue_look(self, ids, crop, zoom, marks):
+        # Only immutable RGB frames recorded by this episode may be displayed.
+        ids = ids if isinstance(ids, list) else [ids]
+        if not ids or len(ids) + len(self.requested_views) > 8:
+            raise ValueError('Select up to eight views per Cell')
+        if type(zoom) is not int or not 1 <= zoom <= 8:
+            raise ValueError('Use integer zoom 1..8')
+        if crop is not None and (not isinstance(crop,list) or len(crop)!=4
+                                 or any(type(x) is not int for x in crop)):
+            raise ValueError('Expected four integer crop boundaries')
+        if (not isinstance(marks,list) or len(marks)>32 or
+                any(not isinstance(m,list) or len(m)!=2 or any(type(x) is not int for x in m)
+                    for m in marks)):
+            raise ValueError('Use at most 32 integer (row,col) marks')
+        pending = []
+        pixels = sum(v.shape[0]*v.shape[1] for _,v in self.requested_views)
+        for i in ids:
+            if type(i) is not int or i < 0:
+                raise ValueError('Expected a saved frame ID')
+            try:
+                frame = self.paired.read(frame=i)
+            except KeyError:
+                raise ValueError('Unknown frame ID in this episode') from None
+            view = _view(frame.rgb, crop, zoom, marks)
+            pixels += view.shape[0]*view.shape[1]
+            if pixels > 4194304:
+                raise ValueError('Use at most 4 megapixels of views per Cell')
+            name = f'look_{len(self.requested_views)+len(pending)}'
+            meta = dict(name=name,frame_id=i,camera=frame.camera,crop=crop,zoom=zoom,marks=marks)
+            pending.append((meta,view))
+        self.requested_views.extend(pending)
+        return [meta for meta,_ in pending]
 
     def motion_path(self, args):
         if self.paired and len(args) == 6:
@@ -266,6 +307,10 @@ class Panda:
             return self.state()
         if op == 'image':
             return self.frame(args[0]).rgb
+        if op == 'frame_id' and self.paired:
+            return self.frame(args[0]).id
+        if op == 'look' and self.paired:
+            return self.queue_look(*args)
         if op == 'measure' and self.paired:
             camera, box, band = args
             region = self.measure(self.frame(camera).id, box, z_band=band)
@@ -463,7 +508,7 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
                  perception.parent/'manipulation/trajectory.py')
         layout_digest = hashlib.sha256(b'\0'.join([layout_digest.encode(), *(p.read_bytes() for p in files)])).hexdigest()
     if precision_motion:
-        caps.update(precision_motion=True, region_measure=True, finish_comparison=True)
+        caps.update(precision_motion=True, region_measure=True, finish_comparison=True, look=True)
         guide += precision.GUIDE + motion_budget_hint()
     result = loop(ctrl,'libero-pro',instruction,reviewed_reply if review_actions else reply,
                   record,program(bool(ctrl.layout),contact_motion,precision_motion),guide,turns,seconds,
