@@ -6,6 +6,7 @@ import numpy as np
 
 from simpleharness.manipulation import so3
 from simpleharness.manipulation import contact
+from simpleharness.manipulation.trajectory import motion_budget_hint
 from simpleharness.feedback import Feedback
 from simpleharness.manipulation import Hand, xyz
 from simpleharness.core.worker import worker
@@ -134,6 +135,7 @@ class Panda:
         self.recovery = None
         self.paused = False
         self.review_step = None
+        self.review_views = []
         self.layout = getattr(toolkit, '_compartments', None) if self.review and self.depth else None
         self.layouts = {}
         self.region_check = None
@@ -145,6 +147,8 @@ class Panda:
             self.panel = toolkit._panel
         if precision_motion and not self.preview:
             raise ValueError('Precision motion requires contact motion')
+        if precision_motion:
+            self.measure = toolkit._measure
         self.paired = precision.PairedFeedback(toolkit._globals['memory']) if precision_motion else None
 
     def enrich(self, packet, deadline):
@@ -161,6 +165,14 @@ class Panda:
                 'Recheck each clause against both images. Is the object inside the intended '
                 'region relative to its boundaries, released and stable? Check any required '
                 'closure. If occluded or wrong, inspect or correct. Otherwise return FINISH.')
+            if self.paired:
+                packet['visual_check'] += (
+                    ' Verify object identity, support, release and every requested relation. '
+                    'Compare robo.measure crops or locate the object and target edges. '
+                    'If a goal is unmet, correct it when safe within remaining steps.')
+                if self.review_views:
+                    packet['image_order'] = self.review_views
+                    self.review_views = []
             if self.layouts:
                 packet['visual_check'] += ' Verify the placed object against the chosen pre-placement opening with robo.check_region.'
 
@@ -205,6 +217,10 @@ class Panda:
         images = {name:self.frame(name).rgb for name in ('agentview','wrist')}
         if self.paired:
             self.paired.capture(self.frame('agentview'),self.frame('wrist'),images)
+            self.paired.finish.observe(self.step, images['agentview'])
+            if self.paired.review_request == 'compare':
+                images.update(self.paired.finish.references(self.step))
+                self.review_views = list(images)
         return images
 
     def motion_path(self, args):
@@ -237,21 +253,45 @@ class Panda:
             raise ValueError('Unsupported motion type')
         return path, kind, speed
 
+    def retry_blocked(self, path):
+        if self.paired and self.paired.blocked(self.current, path):
+            return True
+        return bool(self.recovery and self.recovery.get('repeat_blocked')
+                    and np.linalg.norm(np.subtract(path[-1][:3], self.recovery['target'])) < .005)
+
     def dispatch(self,op,args):
         if op == 'state':
             return self.state()
         if op == 'image':
             return self.frame(args[0]).rgb
+        if op == 'measure' and self.paired:
+            camera, box, band = args
+            region = self.measure(self.frame(camera).id, box, z_band=band)
+            data = dict(step=self.step, camera=camera, box=box, z_band=band)
+            if region is None:
+                return dict(data, status='insufficient_evidence', count=0)
+            self.paired.finish.measured_at = self.step
+            return dict(data, status='measured', count=len(region.points),
+                        center_xyz=region.center, size_xyz=region.size, yaw_rad=region.yaw)
         if op == 'panel' and self.preview:
             camera, box = args
             return dict(self.panel(self.frame(camera).id, box), step=self.step, camera=camera)
         if op == 'preview' and self.preview and args and args[0]=='arm':
             path, kind, speed = self.motion_path(args)
-            options = {'relative':True} if kind=='delta' else {}
+            if self.paired:
+                if self.retry_blocked(path):
+                    return dict(ok=False, status='repeated_stall', kind=kind, path=path)
+                limit = precision.planar_limit(self.current.eef_pos, path)
+                if limit:
+                    return dict(limit, kind=kind, path=path)
+            fine = self.paired and precision.fine_delta(self.current, path, kind) is not None
+            options = {'relative':True} if kind=='delta' or fine else {}
             return dict(self.preview(path,speed,**options), kind=kind, path=path)
         if op == 'locate' and self.depth:
             name,pixel = args
             point = self.robot.pixel_to_3d(self.frame(name).id,pixel)
+            if self.paired and point is not None:
+                self.paired.finish.measured_at = self.step
             return dict(xyz=point,method='depth')
         if op == 'compartments' and self.layout:
             camera, box = args
@@ -270,6 +310,8 @@ class Panda:
             check = check_region(layout, opening, point)
             self.region_check = dict(check, layout_id=key, layout_step=layout['step'],
                                      opening=opening, camera=camera, pixel_rc=pixel, step=self.step)
+            if self.paired and point is not None:
+                self.paired.finish.measured_at = self.step
             return self.region_check
         if op not in ('move','gripper') or not args or args[0]!='arm':
             raise ValueError('Unsupported operation or arm')
@@ -279,18 +321,25 @@ class Panda:
             raise ValueError('Action paused. Review both new views in the next Cell')
         start,before = self.step,self.hands()
         options = {}
+        path = None
         if op == 'move':
             path, kind, speed = self.motion_path(args)
             pose = path[-1]
-            if (self.recovery and self.recovery.get('repeat_blocked')
-                    and np.linalg.norm(np.subtract(pose[:3],self.recovery['target'])) < .005):
-                raise ValueError('Repeated stall. Change approach or retreat to a clear point first')
+            fine = precision.fine_delta(self.current, path, kind) if self.paired else None
+            if self.retry_blocked(path):
+                raise ValueError('Repeated stall along this direction. Inspect clearance and change approach or retreat')
+            if self.paired:
+                limit = precision.planar_limit(self.current.eef_pos, path)
+                if limit:
+                    raise ValueError(f'No motion sent. Check clearance and preview shorter legs. {limit}')
             if kind in ('slide','swing','retreat'):
-                checked = self.preview(path,speed)
+                checked = self.preview(path, speed, relative=True) if fine is not None else self.preview(path, speed)
                 if not checked['ok']:
                     raise ValueError(f'No motion sent. {checked}')
                 options.update(speed=speed, via=path[:-1])
-            if kind == 'delta':
+            if fine is not None:
+                receipt = self.robot.move(delta=fine, speed=speed)
+            elif kind == 'delta':
                 # Preserve the native tolerance and hand-frame rotation semantics.
                 receipt = self.robot.move(delta=args[1], speed=speed)
             elif kind in ('xyz','pose'):
@@ -353,6 +402,15 @@ class Panda:
                 self.recovery = None
             self.paused = bool(stop)
             if self.paired:
+                self.paired.after_action(receipt, start, before['arm'], after['arm'], path)
+                if receipt.status == 'stalled' and op == 'move':
+                    diag = getattr(receipt, 'diagnostic', None)
+                    blocked = self.retry_blocked(path)
+                    self.recovery.update(repeat_blocked=blocked, tail_gain_m=precision.tail_gain(diag),
+                                         hint=precision.stall_advice(diag, blocked))
+                    stall = self.paired.stall
+                    if stall:
+                        self.recovery.update(attempts=stall.repeats, hand_gain_m=round(stall.gain_m,5))
                 extra.update(self.paired.record(receipt, start, stop))
         return dict(ok=bool(receipt.ok and not stop),status=receipt.status,steps_used=self.step-start,
                     stopped=stop,error_m=receipt.error_m,
@@ -367,11 +425,19 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
                 feedback_resolution='native_command')
     def reviewed_reply(packet, images, deadline):
         code = reply(packet,images,deadline)
-        if (code.strip() == 'FINISH' and packet['turns_left'] > 1
-                and ctrl.review_step != ctrl.step):
+        if code.strip() != 'FINISH':
+            return code
+        if ctrl.paired:
+            review = ctrl.paired.finish.request(ctrl.step, packet['turns_left'], ctrl.limit-ctrl.step)
+            ctrl.paired.review_request = review
+        else:
+            review = 'compare' if packet['turns_left'] > 1 and ctrl.review_step != ctrl.step else None
+        if review:
             # Spend one of the original turns, never a simulator step, on visual review.
             ctrl.review_step = ctrl.step
-            record(dict(visual_review_requested=ctrl.step))
+            record(dict(visual_review_requested=ctrl.step, review=review))
+            if review == 'inspect':
+                return "print('No new depth check. Measure the uncertain relation or correct it before finishing.')"
             return "print('Check final placement against current images before ending.')"
         return code
 
@@ -392,15 +458,17 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
                  perception.parent/'manipulation/trajectory.py')
         layout_digest = hashlib.sha256(b'\0'.join([layout_digest.encode(), *(p.read_bytes() for p in files)])).hexdigest()
     if precision_motion:
-        caps['precision_motion'] = True
-        guide += precision.GUIDE
+        caps.update(precision_motion=True, region_measure=True, finish_comparison=True)
+        guide += precision.GUIDE + motion_budget_hint()
     result = loop(ctrl,'libero-pro',instruction,reviewed_reply if review_actions else reply,
                   record,program(bool(ctrl.layout),contact_motion,precision_motion),guide,turns,seconds,
                   caps,'panda-native',spawn=spawn)
     if ctrl.layout:
         result['layout_sha256'] = layout_digest
     if precision_motion:
-        result['precision_sha256'] = hashlib.sha256(Path(precision.__file__).read_bytes()).hexdigest()
+        modules = (precision, precision.execution_review)
+        result['precision_sha256'] = hashlib.sha256(
+            b'\0'.join(Path(m.__file__).read_bytes() for m in modules)).hexdigest()
     return dict(result,camera_source=camera_source,step_limit=control_budget)
 
 

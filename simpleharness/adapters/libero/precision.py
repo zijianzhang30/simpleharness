@@ -5,6 +5,7 @@ from dataclasses import asdict
 import numpy as np
 
 from simpleharness.feedback.motion_review import MotionReview
+from simpleharness.feedback import execution_review
 from simpleharness.manipulation import so3
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix
 
@@ -20,16 +21,26 @@ Angles are radians. Start facing down. Tilt toward +Y, turn about world Z,
 then twist about hand Z. arm['pose6'] gives the measured six-value convention.
 robo.move(delta=[dx,dy,dz],speed=.5) gives precise world offsets. You can
 append a local hand rotation VECTOR [rx,ry,rz] in radians (norm at most pi).
-Translation tolerance for delta is 20% of distance, clipped to 2-12 mm.
+Translation tolerance for delta and short straight XYZ corrections without
+rotation or waypoints is 20% of distance, clipped to 2-12 mm.
 Use speed 0.1 to 1. For clear travel, via=[p1,p2] blends absolute waypoints
 of the same length as the goal. Keep each planar leg within 0.30 m.
 Use move(...,preview=True) for reach and nominal steps. It cannot see collisions.
+On split_planar_move, check clearance before using any suggested midpoint.
+Preview the revised route. Reposition first if the direct line is obstructed.
 Inspect actual_delta, diagnostic, gap and both views. If review adds images,
 they show the pre-stall agentview and wrist after the two current views.
 Before grasping, check the object's full extent and whether its final orientation
 allows the next action. Choose an interior landing point with clearance.
 After release measure placement again relative to the support. Check every
 object and relation. Correct visible errors when practical within budget.
+robo.measure(camera,(top,left,bottom,right),z_band=None) summarizes the
+visible surface in a tight crop in world metres (bottom/right exclusive).
+Use an optional (low,high) world Z band to exclude supporting surfaces.
+Check count, center_xyz, size_xyz and yaw_rad. Background can bias a crop.
+During final review, use fresh depth samples on the object and support or
+robo.check_region. Compare labeled reference images only with the fixed view.
+An open gripper, a moved hand or a single inside pixel cannot prove completion.
 """
 
 
@@ -46,6 +57,7 @@ def precise_move(arm='arm',xyz=None,rot=None,*,pose=None,delta=None,speed=1.,via
         return SimpleNamespace(**request('preview',*args))
     return action('move',*args)
 robo.move=precise_move
+robo.measure=lambda camera,box,z_band=None:request('measure',camera,box,z_band)
 """
 
 
@@ -82,6 +94,51 @@ def path(state, args):
     return points, mode, speed
 
 
+def tail_gain(diag):
+    if diag and diag.recent_ticks >= 5 and 'translation' in diag.slow_channels:
+        return diag.xyz_gain_m
+    return None
+
+
+def stall_advice(diag, blocked):
+    if diag and diag.possible_slip:
+        return 'Gap narrowed. Inspect the payload and support before moving or opening.'
+    if blocked:
+        return 'Little progress or moving away. Check clearance and change approach before pushing again.'
+    if diag and 'rotation' in diag.slow_channels:
+        return 'Rotation lagged. Check the wrist sweep and joint limits. Separate translation and turn in clear space.'
+    gain = tail_gain(diag)
+    if gain is not None and gain < .002:
+        return 'Translation slowed near the end. Check for rim or finger interference. Re-measure before repositioning.'
+    return 'Check object motion and gripper clearance before continuing. Hand travel alone is inconclusive.'
+
+
+def planar_limit(start, path):
+    """Match the Panda leg limit before allocating a native transition."""
+    for index, end in enumerate(path):
+        distance = float(np.linalg.norm(np.subtract(end[:2], start[:2])))
+        if not np.isfinite(distance):
+            raise ValueError('Invalid planar distance')
+        if distance > .30:
+            result = dict(ok=False, status='split_planar_move', waypoint=index,
+                          min_legs=int(np.ceil(distance/.30)))
+            if len(path) == 1 and len(end) == 3 and distance <= .60:
+                result['midpoint_xyz'] = ((np.asarray(start) + end) / 2).tolist()
+            return result
+        start = end
+    return None
+
+
+def fine_delta(state, path, kind):
+    """Match small absolute corrections to the native delta servo, never rotate or blend."""
+    if kind not in ('move', 'xyz', 'pose', 'retreat', 'slide') or len(path) != 1 or len(path[0]) != 3:
+        return None
+    delta = np.subtract(path[0], state.eef_pos)
+    if 0 < np.linalg.norm(delta) < .060:
+        return delta.tolist()
+    return None
+
+
 class PairedFeedback:
     """Expose executed actions, pairing current and prior frames by transition ID."""
     def __init__(self, memory):
@@ -89,6 +146,27 @@ class PairedFeedback:
         self.review = MotionReview()
         self.pending = self.packet = None
         self.history = deque(maxlen=5)
+        self.finish = execution_review.FinishReview()
+        self.stall = None
+        self.review_request = None
+
+    def blocked(self, state, path):
+        return (self.stall is not None and len(path[0]) == 3
+                and self.stall.blocks(state.eef_pos, path[0]))
+
+    def after_action(self, receipt, start, before, after, path):
+        if not receipt.steps:
+            return
+        if receipt.action == 'gripper' and after.gap_m - before.gap_m > .004:
+            self.finish.opening(start, self.read(frame=receipt.before, camera='agentview').rgb)
+        if (receipt.status == 'stalled' and receipt.action == 'move'
+                and len(path) == 1 and len(path[0]) == 3):
+            diag = getattr(receipt, 'diagnostic', None)
+            self.stall = execution_review.StalledApproach.measure(
+                before.position, after.position, path[0], self.stall,
+                tail_gain_m=tail_gain(diag))
+        else:
+            self.stall = None
 
     def record(self, receipt, step, stop):
         diagnostic = getattr(receipt,'diagnostic',None)
@@ -115,5 +193,8 @@ class PairedFeedback:
 
     def enrich(self, packet):
         packet['measured_actions'] = list(self.history)
+        if self.review_request:
+            packet['finish_review'] = self.review_request
+            self.review_request = None
         if self.packet:
             packet['review'] = self.packet

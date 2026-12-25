@@ -857,6 +857,7 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         toolkit._globals["robo"].pixel_to_3d = pixel_to_3d
         toolkit._compartments = layout
         toolkit._panel = panel_geometry
+        toolkit._measure = measure
         if region_measure:
             toolkit._globals["robo"].measure = measure
         if enable_heightmap:

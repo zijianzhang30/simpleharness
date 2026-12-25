@@ -1,0 +1,193 @@
+"""No-model controller regressions, including the actual Panda tracking loop."""
+from types import SimpleNamespace as NS
+import unittest
+
+import numpy as np
+
+from simpleharness.adapters.libero import policy, precision
+from simpleharness.adapters.libero.rgb import bind_rgb
+from simpleharness.feedback.execution_review import FinishReview, StalledApproach
+from simpleharness.feedback.progress import ProgressMonitor
+from simpleharness.perception.geometry import Camera
+from test_aligned import fixed_script
+from test_contact_motion import fixture
+from test_trajectory import Driver
+
+
+def make_controller(frozen=False, precision_motion=True):
+    class Servo(Driver):
+        pass
+
+    monitor = ProgressMonitor(Servo, adaptive=True, trajectory=True)
+    driver = Servo(frozen=frozen)
+    ticks = driver.recorded_frame_count
+
+    def state():
+        return NS(step=ticks(), joint_pos=None, eef_pos=driver.xyz, eef_quat=driver.q,
+                  eef_pitch=0., eef_yaw=0., gripper_opening=.023,
+                  gripper_qpos=(.011,-.012), terminated=False, truncated=False)
+
+    raw = NS(state=state, move_pose=driver.move_pose,
+             image=lambda *a, **k: np.full((9,12,3), ticks(), np.uint8),
+             _backend=NS(env_steps=ticks))
+    host = NS(_globals={}, _cell_index=1, robo=raw)
+    bind_rgb(host, control_steps=ticks, control_budget=150, progress=monitor,
+             preflight=lambda *args: 'verified', dual_rgb=True,
+             depth_reader=lambda *args: np.ones((9,12)),
+             camera_reader=lambda *args: Camera(np.eye(3),np.eye(4),12,9))
+    host.driver = driver
+    host._set_aperture = lambda goal: None
+    host._contact_preview = lambda p, speed, **opts: dict(ok=True, options=opts)
+    ctrl = policy.Panda(host,150,review_actions=True,contact_motion=True,
+                        precision_motion=precision_motion)
+    return host, ctrl
+
+
+class ExecutionReview(unittest.TestCase):
+    def test_eight_mm_absolute_move_uses_native_relative_accuracy(self):
+        _, baseline = make_controller(precision_motion=False)
+        args = ['arm',[.008,0.,0.],None]
+        self.assertEqual(baseline.dispatch('move',args)['steps_used'],0)
+        _, ctrl = make_controller()
+        args += ['xyz',1.,[]]
+        self.assertTrue(ctrl.dispatch('preview',args)['options']['relative'])
+        self.assertEqual(ctrl.step,0)
+        r = ctrl.dispatch('move',args)
+        self.assertTrue(r['ok'])
+        self.assertGreater(r['steps_used'],0)
+        self.assertEqual(r['tolerance_m'],.002)
+        self.assertLessEqual(abs(ctrl.current.eef_pos[0]-.008),.002)
+        self.assertEqual(ctrl.paired.history[0]['target'],(.008,0.,0.))
+
+    def test_long_leg_rejection_is_shared_by_preview_and_execution(self):
+        _, ctrl = make_controller()
+        args = ['arm',[.45,0,0],None,'xyz',1.,[]]
+        preview = ctrl.dispatch('preview',args)
+        self.assertEqual(preview['status'],'split_planar_move')
+        self.assertEqual(preview['midpoint_xyz'],[.225,0,0])
+        with self.assertRaisesRegex(ValueError,'split_planar_move'):
+            ctrl.dispatch('move',args)
+        args[-1] = [preview['midpoint_xyz']]
+        self.assertTrue(ctrl.dispatch('preview',args)['ok'])
+        self.assertEqual(ctrl.step,0)
+        self.assertFalse(ctrl.paired.history)
+
+    def test_tail_reversal_blocks_forward_only_after_sustained_translation_lag(self):
+        diag = NS(slow_channels=['translation'], recent_ticks=5, xyz_gain_m=-.003,
+                  possible_slip=False)
+        a = StalledApproach.measure([0,0,0],[.02,0,0],[.1,0,0],
+                                    tail_gain_m=precision.tail_gain(diag))
+        self.assertTrue(a.blocks(a.end,[.06,0,0]))
+        self.assertFalse(a.blocks(a.end,[-.02,0,0]))
+        diag.recent_ticks=2
+        self.assertIsNone(precision.tail_gain(diag))
+        diag.recent_ticks=5
+        diag.slow_channels=['rotation']
+        self.assertIsNone(precision.tail_gain(diag))
+        self.assertIn('wrist', precision.stall_advice(diag,False))
+        diag.possible_slip=True
+        self.assertIn('support', precision.stall_advice(diag,True))
+
+    def test_no_conversion_of_rotation_blend_or_long_move(self):
+        state = NS(eef_pos=(0,0,0))
+        for p in ([[.02,0,0,0,0]], [[.01,0,0],[.02,0,0]], [[.09,0,0]]):
+            self.assertIsNone(precision.fine_delta(state,p,'pose'))
+        self.assertIsNone(precision.fine_delta(state,[[.01,0,0]],'delta'))
+
+    def test_stalled_approach_cannot_be_repeated_by_extending_target(self):
+        host, ctrl = make_controller(frozen=True)
+        for x in (.06,.08):
+            result = ctrl.dispatch('move',['arm',[x,0,0],None,'xyz',1.,[]])
+            self.assertEqual(result['status'],'stalled')
+            host._cell_index += 1
+            ctrl.capture()
+            ctrl.enrich({},None)
+        step = ctrl.step
+        self.assertTrue(ctrl.recovery['repeat_blocked'])
+        args = ['arm',[.13,.002,0],None,'xyz',1.,[]]
+        self.assertEqual(ctrl.dispatch('preview',args)['status'],'repeated_stall')
+        with self.assertRaisesRegex(ValueError,'Repeated stall'):
+            ctrl.dispatch('move',args)
+        self.assertTrue(ctrl.dispatch('preview',['arm',[-.02,0,0],None])['ok'])
+        self.assertTrue(ctrl.dispatch('preview',['arm',[0,0,.04],None])['ok'])
+        self.assertEqual(ctrl.step,step)
+        self.assertEqual(len(ctrl.paired.history),2)
+
+    def test_progress_and_off_axis_corrections_are_not_a_jam(self):
+        a = StalledApproach.measure([0,0,0],[.02,0,0],[.1,0,0])
+        b = StalledApproach.measure([.02,0,0],[.04,0,0],[.1,0,0],a)
+        self.assertFalse(b.blocks([.04,0,0],[.12,0,0]))
+        c = StalledApproach.measure([.04,0,0],[.04,0,0],[.04,0,.04],b)
+        self.assertEqual(c.repeats,1)
+
+    def test_depth_crop_and_failed_measurement(self):
+        ctrl = policy.Panda(fixture(),60,review_actions=True,contact_motion=True,
+                            precision_motion=True)
+        r = ctrl.dispatch('measure',['wrist',[0,0,2,2],None])
+        self.assertEqual(r['status'],'insufficient_evidence')
+        self.assertIsNone(ctrl.paired.finish.measured_at)
+        r = ctrl.dispatch('measure',['agentview',[0,0,3,3],[.95,1.05]])
+        self.assertEqual(r['count'],9)
+        self.assertEqual(r['center_xyz'],(1.,1.,1.))
+        self.assertEqual(ctrl.paired.finish.measured_at,0)
+        with self.assertRaises(ValueError):
+            ctrl.dispatch('measure',['wrist',[0,0,12,12],None])
+        self.assertEqual(ctrl.step,0)
+        self.assertFalse(ctrl.paired.history)
+
+    def test_opening_image_is_pre_command_and_measurement_avoids_extra_turn(self):
+        host, _ = make_controller()
+        def aperture(goal):
+            api=host._globals['robo']
+            return api.gripper(-1)
+        host._set_aperture=aperture
+        ticks=host.robo._backend.env_steps
+        gap=[.023]
+        raw_state=host.robo.state
+        def state():
+            s=raw_state()
+            s.gripper_opening=gap[0]
+            return s
+        host.robo.state=state
+        def open_hand(**kwargs):
+            host.driver._step_env(np.zeros(7))
+            gap[0]=.078
+        host.robo.set_gripper=open_hand
+        def reply(packet, images, deadline):
+            if packet['turn']==1:
+                return "print(robo.move(pose=[.03,0,0]))"
+            if packet['turn']==2:
+                return "print(robo.gripper('arm',1))"
+            if packet['turn']==4:
+                self.assertEqual(packet['finish_review'],'compare')
+                self.assertIn('initial_fixed',images)
+                self.assertTrue((images['before_open_fixed']==ticks()-1).all())
+                self.assertTrue((images['agentview']==ticks()).all())
+                self.assertEqual(packet['image_order'],list(images))
+                return "print(robo.measure('agentview',(0,0,3,3)))"
+            if packet['turn']==5:
+                self.assertIn('measured',packet['output'])
+            return 'FINISH'
+        result=policy.run(host,'inspect',reply,lambda x:None,control_budget=150,
+                          turns=8,seconds=30,camera_source='test',spawn=fixed_script,
+                          review_actions=True,contact_motion=True,precision_motion=True)
+        self.assertEqual(result['turns'],5)
+        self.assertEqual(result['step'],ticks())
+
+    def test_review_frames_are_isolated_and_retry_is_bounded(self):
+        review=FinishReview()
+        image=np.zeros((2,2,3),np.uint8)
+        review.observe(0,image)
+        image.fill(1)
+        review.opening(9,image)
+        image.fill(2)
+        frames=review.references(10)
+        self.assertFalse(frames['initial_fixed'].any())
+        self.assertTrue((frames['before_open_fixed']==1).all())
+        self.assertEqual(review.request(10,7,60),'compare')
+        self.assertEqual(review.request(10,6,60),'inspect')
+        self.assertIsNone(review.request(10,5,60))
+        self.assertEqual(review.request(20,4,25),'compare')
+        self.assertIsNone(review.request(20,3,25))
+        self.assertIsNone(review.request(21,1,25))
+        self.assertFalse(FinishReview().references(10))
