@@ -29,6 +29,7 @@ class PolicyView:
             raise ValueError('Unknown RoboTwin condition')
         self.ctrl, self.variant = controller, variant
         self.source = controller.source
+        self.append_crops = controller.append_crops
 
     def worker_script(self):
         script = program()

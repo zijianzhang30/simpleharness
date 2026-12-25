@@ -5,6 +5,7 @@ from math import isfinite
 import numpy as np
 
 from .geometry import Camera
+from .inspection import crop_rgb
 from .self_calibration import calibrate
 from .stereo import locate, rays, table_height
 
@@ -52,6 +53,10 @@ class Views:
         self.views = dict(views)
         self.images = {name: v.rgb for name, v in views.items()}
         self.cameras = {name: v.camera for name, v in views.items()}
+
+    def look(self, name, *, crop=None, zoom=1, marks=()):
+        """Inspect this synchronized snapshot. All depth queries use the original raster."""
+        return crop_rgb(self.images[name], crop, zoom, marks)
 
     def pixel_to_3d(self, name, pixel_rc, *, bounds, pair=None, z=None):
         view = self.views[name]

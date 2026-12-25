@@ -10,6 +10,7 @@ from typing import Callable
 import numpy as np
 
 from simpleharness.feedback.progress import GAP_WINDOW, estimate_holding, gripper_settled
+from simpleharness.perception.inspection import crop_rgb as _view
 from simpleharness.perception.heightmap import heightmap as project_heightmap
 from simpleharness.manipulation.planning import PlanRejected
 from simpleharness.core.phases import LIMIT, PhaseQueue
@@ -153,31 +154,6 @@ class ReachCheck:
 
     def __bool__(self):
         return self.ok
-
-
-def _view(rgb, crop, zoom, marks, projected=()):
-    height, width = rgb.shape[:2]
-    r, c, end_r, end_c = (0, 0, height, width) if crop is None else map(index, crop)
-    if not (0 <= r < end_r <= height and 0 <= c < end_c <= width):
-        raise ValueError("crop must be inside the frame, with exclusive bottom/right")
-    zoom = index(zoom)
-    if not 1 <= zoom <= 8 or (end_r - r) * (end_c - c) * zoom**2 > 4194304:
-        raise ValueError("zoom must be 1..8 and output at most 4 megapixels")
-    image = rgb[r:end_r, c:end_c].copy()
-    for row, col in marks:
-        y, x = index(row) - r, index(col) - c
-        if not (0 <= y < len(image) and 0 <= x < image.shape[1]):
-            raise ValueError("mark outside crop")
-        image[y, max(0, x - 3):x + 4] = (255, 0, 0)
-        image[max(0, y - 3):y + 4, x] = (255, 0, 0)
-    for point in projected:
-        if point is None:
-            continue
-        y, x = point[0] - r, point[1] - c
-        if 0 <= y < len(image) and 0 <= x < image.shape[1]:
-            image[y, max(0, x - 4):x + 5] = (0, 255, 255)
-            image[max(0, y - 4):y + 5, x] = (0, 255, 255)
-    return image if zoom == 1 else image.repeat(zoom, axis=0).repeat(zoom, axis=1)
 
 
 def _vertical_lift(state, target, relative):

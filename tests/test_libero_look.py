@@ -9,6 +9,28 @@ from test_libero_execution_review import make_controller
 
 
 class SavedViews(unittest.TestCase):
+    def test_robo_look_keeps_following_queries_in_the_same_cell(self):
+        host, _ = make_controller()
+        def reply(packet, images, deadline):
+            if packet['turn'] == 1:
+                self.assertIn("p['xyz']", packet['api'])
+                return """assert robo.look is look
+f=robo.observe('agentview')
+robo.look(f.id,crop=(1,2,5,7),zoom=3)
+robo.look('wrist',crop=(1,2,5,7))
+assert robo.locate('agentview',(2,3))['xyz'] is not None
+print(robo.estimate_steps([[.03,0,0]],gripper_calls=2)['status'])"""
+            self.assertEqual(packet['output'], 'estimate\n')
+            self.assertEqual(list(images), ['agentview','wrist','look_0','look_1'])
+            self.assertEqual([v['camera'] for v in packet['look_views']], ['agentview','wrist'])
+            self.assertEqual(images['look_0'].shape, (12,15,3))
+            self.assertEqual(packet['transitions'], [])
+            return 'FINISH'
+        result = policy.run(host,'inspect',reply,lambda x:None,control_budget=150,
+                            turns=2,seconds=30,camera_source='test',spawn=fixed_script,
+                            review_actions=True,contact_motion=True,precision_motion=True)
+        self.assertEqual(result['step'],0)
+
     def test_worker_returns_saved_crops_in_order_exactly_once(self):
         kit, _ = make_controller()
         # Distinct cameras and robot times make a stale/current mixup visible.

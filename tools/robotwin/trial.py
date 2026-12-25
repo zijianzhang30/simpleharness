@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT/'runs/llm4robot8-20261218'))
 from client import planner
 from simpleharness.core.worker import cell_source
 from simpleharness.adapters.robotwin.ablation import condition
+from simpleharness.adapters.robotwin.observations import check_image_order
 
 MODEL = 'gpt-6-astra'
 PROMPT = Path(__file__).with_name('prompt.txt').read_text()
@@ -119,7 +120,8 @@ def run(folder, job, slot, attempt):
                     result = message['result']
                     break
                 packet = message['packet']
-                if packet['turn'] > 40 or len(message['images']) != 3:
+                check_image_order(packet, len(message['images']), SHARED)
+                if packet['turn'] > 40:
                     raise ValueError('Unexpected simulation message')
                 pngs = [base64.b64decode(item) for item in message['images']]
                 if SHARED and packet['turn']==1:

@@ -71,7 +71,7 @@ def main(task,seed,tag):
             meta['initial_sha256'] = hashlib.sha256(json.dumps(start,sort_keys=True).encode()).hexdigest()
             Path('initial.json').write_text(json.dumps(start,indent=2))
         log('observations',packet)
-        data = [image(images[c],f"{packet['turn']:02d}-{c}") for c in CAMS]
+        data = [image(images[c],f"{packet['turn']:02d}-{c}") for c in packet.get('image_order', CAMS)]
         send(tx,dict(packet=packet,images=data))
         code = receive(rx,deadline,1<<20)['code']
         log('cells',dict(turn=packet['turn'],code=code))

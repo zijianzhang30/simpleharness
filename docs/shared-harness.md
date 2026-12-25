@@ -58,6 +58,14 @@ flowchart TD
 
 RoboTwin 和 RoboDojo 的底层运动学与 v2 路径时序依赖外部 HexaShell，RoboTwin 还使用 TwinSim。详见[双臂接口说明](aligned.md)。共用逻辑不抹平传感器、运动学、模型、提示词或步数差异。三个双臂平台共用反馈和搬运逻辑，单臂平台不暴露双臂动作。
 
+## 看图与定位
+
+在 RoboTwin、LLM4Robot 仿真和启用 `--precision-motion` 的 LIBERO-Pro 共用入口中，用 `robo.look(camera, crop=(top, left, bottom, right), zoom=2)` 请求局部 RGB。三者使用[同一裁剪实现](../simpleharness/perception/inspection.py)。坐标取原始像素，右边和下边界不包含在内。每轮最多 8 张，合计不超过 4,194,304 像素。图片只随下一轮观测返回一次，按 `image_order` 排列。`look_views` 给出来源相机和采集步。动作前的局部图只供回看。定位仍用当前完整画面的像素，读取 `robo.locate(camera, (row, col))['xyz']` 前要确认结果有效。
+
+- RoboTwin 保留原三路 RGB 和原来的多视角定位。附加裁剪不提供深度。批跑客户端和仿真端需同时更新。
+- R5 仿真使用 `native_hw` 指定的原始分辨率。真机端只读，使用 `RealObservations.read` 返回的同步快照调用 `views.look(camera, crop=..., zoom=2)`，直接得到像素副本。几何查询沿用 `views.pixel_to_3d`。快照不会刷新传感器时间戳。
+- LIBERO-Pro 还接受本回合保存的帧编号，保留全局 `look`。仅在同一控制步、机器人状态未变且已测得全开稳定时复用重复的全开指令。夹紧、部分松开、超时后的重试都保留原有等待。复核时，历史腕部图用于辨认物品，当前图用于检查最终位置。原生评测负责判定成功。
+
 ## 接入与隔离
 
 - 新版按显式入口启用。旧 RoboTwin、RoboDojo 队列保持原来的入口。新队列需要独立目录、冻结的任务清单和对应适配器。启动旧队列不会切换版本。

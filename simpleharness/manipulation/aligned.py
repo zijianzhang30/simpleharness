@@ -3,6 +3,7 @@ import numpy as np
 
 from .aligned_motion import HexaMotion, joint_observation
 from simpleharness.perception.aligned_vision import Vision
+from simpleharness.perception.inspection import CropQueue
 from simpleharness.manipulation import Hand, RouteError
 from simpleharness.feedback import Feedback
 from simpleharness.adapters.llm4robot.r5_kinematics import quaternion, unit
@@ -84,6 +85,7 @@ class Controller:
         if benchmark not in ('robotwin','robodojo'):
             raise ValueError('Unknown platform')
         self.source, self.benchmark = source, benchmark
+        self.crops = CropQueue() if benchmark == 'robotwin' else None
         self.vision = Vision(getattr(source,'camera_source',
                              'simulator' if benchmark=='robotwin' else 'benchmark_config_and_urdf'))
         self.feedback = Feedback()
@@ -133,6 +135,13 @@ class Controller:
             if hasattr(self.source,'opening'):
                 self.arms[a]['opening'] = self.source.opening[a]
         self.frame = self.source.step
+
+    def append_crops(self, packet, frames):
+        if self.crops is None or not self.crops.pending:
+            return frames
+        from simpleharness.adapters.robotwin.observations import CAMS
+        order = [c for c in CAMS if c in frames]
+        return {**frames, **self.crops.take(packet, order)}
 
     def capture(self):
         self.refresh()
@@ -294,6 +303,12 @@ class Controller:
         vision = self.vision
         if op == 'state':
             return self.state()
+        if op == 'look' and self.crops is not None:
+            def resolve(name):
+                if not isinstance(name, str) or name not in self.vision.images:
+                    raise ValueError('Unknown camera')
+                return self.capture()[name], dict(camera=name, step=self.frame)
+            return self.crops.request(resolve, *args)
         if op == 'image':
             return vision.images[args[0]]
         if op == 'camera':

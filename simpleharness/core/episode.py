@@ -75,7 +75,7 @@ def run(source, benchmark, instruction, reply, record, *, backend=None, spawn=wo
     elif condition != 'full':
         raise ValueError('Unknown ablation condition')
     ctrl = controller(source,benchmark,backend)
-    capabilities = dict(arms=['left','right'],sync=True,depth=False,grip_measured=benchmark=='robotwin',
+    capabilities = dict(arms=['left','right'],sync=True,depth=False,look=benchmark=='robotwin',grip_measured=benchmark=='robotwin',
                         feedback_resolution='native_step')
     result = loop(ctrl,benchmark,instruction,reply,record,script,guide,replies,budget_s,
                   capabilities,'hexashell-v2' if backend is None else 'injected',spawn=spawn)
@@ -85,13 +85,15 @@ def run(source, benchmark, instruction, reply, record, *, backend=None, spawn=wo
 COMMON = """Use only current public observations. Recheck each clause of the original instruction.
 Before a dependent motion inspect measured grip, last_event and actual object displacement.
 Unknown or possible contact is inconclusive. Reobserve after motion errors or suspected loss.
+Before FINISH check each requested item against the current scene, including similar items
+left at the source, support at each destination and any requested closure.
 No saved task skills. Use only capabilities reported by the current platform.
 """
 
 
 def core_digest():
     files = [Path(__file__), HERE/'worker.py', HERE.parent/'feedback/grip.py',
-             HERE.parent/'manipulation/primitives.py']
+             HERE.parent/'manipulation/primitives.py', HERE.parent/'perception/inspection.py']
     return hashlib.sha256(b'\0'.join(path.read_bytes() for path in files)).hexdigest()
 
 
@@ -153,6 +155,8 @@ def loop(ctrl,benchmark,instruction,reply,record,script,guide,replies,budget_s,c
             frames = ctrl.capture()
             if hasattr(ctrl,'enrich'):
                 ctrl.enrich(packet,deadline)
+            if hasattr(ctrl, 'append_crops'):
+                frames = ctrl.append_crops(packet, frames)
             code = reply(packet,frames,deadline)
             turns = turn
             if perf_counter() >= deadline:

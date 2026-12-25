@@ -32,10 +32,12 @@ XY displacement to 0.30 m per call. A via point cannot extend this limit.
 For multi-stage tasks compare routes before picking or retrying. Print
 robo.estimate_steps([p1,p2],speed=[1.,.5],gripper_calls=2) for separate
 absolute XYZ or six-value stops from here. Speed may also be a single ratio.
-remaining_after_reserve includes a full allowance per gripper call. Leave
+Each stationary gripper call reserves up to 20 ticks for measured settling.
+Use one direct command when clear. Stage the opening only for clearance or support.
+remaining_after_reserve includes the full allowance per gripper call. Leave
 extra steps for settling, corrections and closure. Skip redundant stops only
 in clear space. Cost alone cannot verify reach, clearance or a successful grasp.
-Use move(...,preview=True) for reach and nominal steps. It cannot see collisions.
+Use robo.move(...,preview=True) for reach and nominal steps. It cannot see collisions.
 On split_planar_move, preview separate calls. Check clearance and the measured
 endpoint after each move. Reposition first if the direct line is obstructed.
 Inspect actual_delta, diagnostic, gap and both views. Stall reviews can append
@@ -43,8 +45,8 @@ the previous camera pair. For finish comparisons follow image_order.
 Use frame_ids or f=robo.observe(camera) and f.id for saved views in this episode.
 look(id, crop=(top,left,bottom,right), zoom=4, marks=[(row,col)]) displays RGB
 in the next observation after the camera views. All keywords are optional.
-Use an ID or list of IDs, integer zoom 1..8, original pixel coordinates and
-exclusive bottom/right. See image_order and look_views. Depth queries still
+robo.look is identical to look. Use a camera name, saved ID or list of IDs,
+integer zoom 1..8, original pixel coordinates and exclusive bottom/right. See image_order and look_views. Depth queries still
 use the current full frame. Crops cannot confirm current positions after motion.
 Before grasping, zoom in on similar items and compare markings and shape.
 After a short lift, verify identity against remaining items before carrying.
@@ -68,6 +70,7 @@ An open gripper, a moved hand or a single inside pixel cannot prove completion.
 API = """
 def look(ids, *, crop=None, zoom=1, marks=()):
     request('look',ids,crop,zoom,marks)
+robo.look=look
 robo.observe=lambda camera='agentview':SimpleNamespace(
     id=request('frame_id',camera),camera=camera,rgb=request('image',camera))
 def precise_move(arm='arm',xyz=None,rot=None,*,pose=None,delta=None,speed=1.,via=(),preview=False):
@@ -214,10 +217,24 @@ class PairedFeedback:
         self.review_request = None
         self.grasp_z = None
         self.check_lift = False
+        self.lift_frames = deque(maxlen=2)
+
+    def wrist_references(self, step):
+        return {f'lift_wrist_{t}': self.read(frame=frame, camera='wrist').rgb
+                for t, frame in self.lift_frames if t < step}
 
     def blocked(self, state, path):
-        return (self.stall is not None and len(path[0]) == 3
-                and self.stall.blocks(state.eef_pos, path[0]))
+        if self.stall is None:
+            return False
+        # Changing the spelling to a pose with unchanged attitude must not
+        # bypass a blocked translation. A separate turn in place stays possible.
+        first = path[0]
+        if len(first) == 6 and so3.distance(first, state) > .05:
+            return False
+        if len(first) == 5 and any(abs(np.arctan2(np.sin(a-b), np.cos(a-b))) > .05
+                                   for a,b in zip(first[3:], (state.eef_pitch,state.eef_yaw))):
+            return False
+        return self.stall.blocks(state.eef_pos, first[:3])
 
     def after_action(self, receipt, start, before, after, path):
         if not receipt.steps:
@@ -236,13 +253,14 @@ class PairedFeedback:
               and receipt.after is not None and after.position[2] - self.grasp_z >= .03):
             self.finish.lifted(start + receipt.steps,
                                self.read(frame=receipt.after, camera='agentview').rgb)
+            self.lift_frames.append((start + receipt.steps, receipt.after))
             self.check_lift = True
             self.grasp_z = None
-        if (receipt.status == 'stalled' and receipt.action == 'move'
-                and len(path) == 1 and len(path[0]) == 3):
-            diag = getattr(receipt, 'diagnostic', None)
+        diag = getattr(receipt, 'diagnostic', None)
+        if (receipt.status == 'stalled' and receipt.action == 'move' and len(path) == 1
+                and (len(path[0]) == 3 or (diag and 'translation' in diag.slow_channels))):
             self.stall = execution_review.StalledApproach.measure(
-                before.position, after.position, path[0], self.stall,
+                before.position, after.position, path[0][:3], self.stall,
                 tail_gain_m=tail_gain(diag))
         else:
             self.stall = None

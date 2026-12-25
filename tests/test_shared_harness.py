@@ -124,6 +124,54 @@ class Shared(unittest.TestCase):
                 c.dispatch(op,args)
         self.assertEqual(self.robot.obs.decisions,3)
 
+    def test_camera_crops_are_one_shot_on_both_dual_arm_workers(self):
+        import base64
+        import io
+        from PIL import Image
+        from simpleharness.adapters.robotwin.observations import CAMS, check_image_order
+        class ThreeCameras(Source):
+            def _read(self):
+                q, cmd, gap, images, cameras = super()._read()
+                return (q, cmd, gap, dict.fromkeys(CAMS, images['head']),
+                        dict.fromkeys(CAMS, cameras['head']))
+
+        for bench, camera_name in [('robotwin','head'),('llm4robot','overview')]:
+            names = list(CAMS) if bench == 'robotwin' else ['overview']
+            initial_step = self.robot.obs.step if bench=='llm4robot' else 0
+            def reply(packet, images, end):
+                if packet['turn'] == 1:
+                    self.assertIn('robo.look',packet['api'])
+                    return f"robo.look({camera_name!r},crop=(2,5,7,13),zoom=3,marks=[(2,5)])"
+                self.assertEqual(packet['output'],'')
+                self.assertFalse(packet['transitions'])
+                if packet['turn'] == 3:
+                    self.assertNotIn('look_views',packet)
+                    self.assertEqual(len(images),len(names))
+                    return 'FINISH'
+                self.assertEqual(packet['image_order'],[*names,'look_0'])
+                self.assertEqual(packet['look_views'][0]['step'],initial_step)
+                if bench=='robotwin':
+                    crop=images['look_0']
+                    check_image_order(packet,len(images),True)
+                    with self.assertRaises(ValueError):
+                        check_image_order(dict(packet,image_order=[*CAMS,'look_1']),4,True)
+                    for count, shared in ((4,False),(5,True)):
+                        with self.assertRaises(ValueError):
+                            check_image_order(packet,count,shared)
+                else:
+                    crop=np.asarray(Image.open(io.BytesIO(base64.b64decode(images[1]))))
+                self.assertEqual(crop.shape,(15,24,3))
+                np.testing.assert_array_equal(crop[0,0],[255,0,0])
+                return 'assert not memory'
+            if bench=='robotwin':
+                row=run(ThreeCameras(),bench,'inspect',reply,lambda r:None,backend=Stub(),spawn=fixed_script)
+            else:
+                ctrl=llm4robot.R5(self.robot,self.backend,60,False)
+                row=loop(ctrl,bench,'inspect',reply,lambda r:None,llm4robot.program(),
+                         llm4robot.EXTRA,3,30,dict(depth=True,look=True),'r5-native',spawn=fixed_script)
+            self.assertEqual(row['step'],initial_step)
+            self.assertEqual(row['turns'],3)
+
     def test_r5_worker(self):
         c = llm4robot.R5(self.robot,self.backend,60,False)
         def reply(packet,images,end):
@@ -133,6 +181,12 @@ class Shared(unittest.TestCase):
                 return """
 assert robo.state()['grip']['right']=='unknown'
 assert robo.locate('overview',(480,640))['xyz'] is not None
+try:
+    robo.locate('overview',(-1,0))
+except ValueError:
+    pass
+else:
+    raise AssertionError('negative pixel wrapped around the sensor')
 assert robo.gripper('left',0.).grip['left']=='possible_contact'
 assert robo.release('right').ok
 for _ in range(6):
@@ -196,7 +250,13 @@ print(robo.gripper('arm',0).grip['arm'])
         for t in (1.,1.96,2.1):
             with self.assertRaises(ValueError):
                 reader.read(arms,views,time_s=t,now_s=2.)
-        state,_ = reader.read(arms,views,time_s=2.,now_s=2.)
+        state,frames = reader.read(arms,views,time_s=2.,now_s=2.)
+        crop = frames.look('head',crop=(2,5,7,13),zoom=3,marks=[(2,5)])
+        self.assertEqual(crop.shape,(15,24,3))
+        np.testing.assert_array_equal(crop[0,0],[255,0,0])
+        self.assertFalse(views['head'].rgb.any())
+        with self.assertRaises(ValueError):
+            frames.look('head', crop=(-2,0,1,1))
         self.assertEqual(state['grip'],dict(left='possible_contact',right='unknown'))
         with self.assertRaises(ValueError):
             reader.read(arms,views,time_s=2.,now_s=2.)

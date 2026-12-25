@@ -52,6 +52,17 @@ class FinishReview:
         self.opening_seen = False
         self.measured_at = self.reviewed_at = None
         self.reminded = False
+        self.first_point = None
+
+    def sample(self, step, camera, pixel):
+        """One point, even if repeatedly sampled, cannot check a spatial relation."""
+        if step != self.reviewed_at:
+            return
+        point = (camera, tuple(pixel))
+        if self.first_point is None:
+            self.first_point = point
+        elif point != self.first_point:
+            self.measured_at = step
 
     def observe(self, step, fixed):
         if self.initial is None:
@@ -74,7 +85,7 @@ class FinishReview:
             return None
         if self.reviewed_at != step:
             self.reviewed_at = step
-            self.measured_at = None
+            self.measured_at = self.first_point = None
             return 'compare'
         # Never spin on FINISH. Spend at most one additional reply per episode
         # and only if there is room to inspect and then act.

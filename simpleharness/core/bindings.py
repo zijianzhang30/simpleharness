@@ -24,6 +24,7 @@ def dual(left=None, right=None, linear=False, preview=False):
     return act(poses,linear=linear,preview=preview)
 
 
+robo.look = lambda camera, *, crop=None, zoom=1, marks=(): call('look', camera, crop, zoom, marks)
 robo.pair = Snapshot
 robo.dual = dual
 robo.preview = lambda *args, **kw: Snapshot().check(*args, **kw)

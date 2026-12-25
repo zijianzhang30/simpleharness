@@ -146,6 +146,64 @@ class ExecutionReview(unittest.TestCase):
         c = StalledApproach.measure([.04,0,0],[.04,0,0],[.04,0,.04],b)
         self.assertEqual(c.repeats,1)
 
+    def test_stall_guard_also_checks_poses_with_unchanged_attitude(self):
+        host,ctrl = make_controller(frozen=True)
+        for x in (.06,.08):
+            ctrl.dispatch('move',['arm',[x,0,0],None,'xyz',1.,[]])
+            host._cell_index += 1
+            ctrl.capture()
+            ctrl.enrich({},None)
+        step = ctrl.step
+        for pose in ([.13,0,0,0,0], [.13,0,0,0,0,0]):
+            args=['arm',pose,None,'pose',1.,[]]
+            self.assertEqual(ctrl.dispatch('preview',args)['status'],'repeated_stall')
+            with self.assertRaisesRegex(ValueError,'Repeated stall'):
+                ctrl.dispatch('move',args)
+        turn=['arm',[0,0,0,0,0,.4],None,'delta',1.,[]]
+        self.assertTrue(ctrl.dispatch('preview',turn)['ok'])
+        self.assertEqual(ctrl.step,step)
+
+    def test_single_depth_pixel_does_not_end_a_relation_check(self):
+        review = FinishReview()
+        for step in (5,12):
+            self.assertEqual(review.request(step,8,60),'compare')
+            review.sample(step-1,'head',[2,3])
+            review.sample(step,'head',[1,1])
+            review.sample(step,'head',[1,1])
+            self.assertIsNone(review.measured_at)
+            if step == 5:
+                self.assertEqual(review.request(step,7,60),'inspect')
+                self.assertIsNone(review.request(step,6,60))
+            review.sample(step,'head',[4,9])
+            self.assertEqual(review.measured_at,step)
+
+    def test_only_confirmed_identical_open_at_same_step_can_be_reused(self):
+        host,ctrl = make_controller()
+        from dataclasses import replace
+        state = replace(ctrl.current, gripper_opening=.078)
+        ctrl.current = state
+        ctrl.robot.state = lambda: state
+        calls = []
+        def aperture(goal):
+            calls.append(goal)
+            host.driver._step_env(np.zeros(7))
+            return NS(action='gripper',status='commanded',ok=True,steps=1,
+                      settled=True,holding=False,error_m=None,opening_m=.078,
+                      actual_delta=None,tolerance_m=None,control_steps_left=150-ctrl.step,
+                      target=(goal,), relative=False)
+        ctrl.aperture=aperture
+        def command(g):
+            return ctrl.dispatch('gripper',['arm',g])
+        self.assertTrue(command(1)['settled'])
+        again=command(1.)
+        self.assertEqual((again['status'],again['steps_used']),('already_open',0))
+        self.assertEqual(len(ctrl.paired.history),1)
+        host.driver._step_env(np.zeros(7))
+        self.assertEqual(command(1)['steps_used'],1)
+        command(.5)
+        command(.5)
+        self.assertEqual(calls,[1,1,.5,.5])
+
     def test_depth_crop_and_failed_measurement(self):
         ctrl = policy.Panda(fixture(),60,review_actions=True,contact_motion=True,
                             precision_motion=True)
@@ -199,6 +257,34 @@ class ExecutionReview(unittest.TestCase):
                           review_actions=True,contact_motion=True,precision_motion=True)
         self.assertEqual(result['turns'],5)
         self.assertEqual(result['step'],ticks())
+
+    def test_inspection_reuses_two_recent_wrist_views_only_after_compare(self):
+        kit, ctrl = make_controller()
+        kit.robo.image = lambda camera,step,**kw: np.full(
+            (9,12,3), step + (70 if camera=='agentview' else 20), np.uint8)
+        ctrl.capture()
+        for index in range(3):
+            before = NS(gap_m=.08, position=(0,0,0))
+            grip = NS(gap_m=.03, squeezing=True, position=(0,0,0))
+            lift = NS(gap_m=.03, squeezing=True, position=(0,0,.05))
+            close = NS(action='gripper',steps=1,status='commanded',holding=True)
+            ctrl.paired.after_action(close,ctrl.step,before,grip,None)
+            kit.driver._step_env(np.zeros(7))
+            kit.driver._step_env(np.zeros(7))
+            ref=ctrl.robot.observe('wrist')
+            move=NS(action='move',steps=1,status='reached',holding=True,after=ref.id)
+            ctrl.paired.after_action(move,ctrl.step-1,grip,lift,[[0,0,.05]])
+        kit.driver._step_env(np.zeros(7))
+        ctrl.frames.clear()
+        ctrl.current=ctrl.robot.state()
+        ctrl.paired.review_request='inspect'
+        frames=ctrl.capture()
+        self.assertEqual(list(frames),['agentview','wrist','lift_wrist_4','lift_wrist_6'])
+        self.assertEqual(frames['lift_wrist_4'][0,0,0],24)
+        self.assertEqual(frames['lift_wrist_6'][0,0,0],26)
+        self.assertEqual(frames['wrist'][0,0,0],27)
+        ctrl.enrich({},None)
+        self.assertEqual(list(ctrl.capture()),['agentview','wrist'])
 
     def test_each_lift_and_first_release_survive_a_later_full_open(self):
         def read(frame, camera):

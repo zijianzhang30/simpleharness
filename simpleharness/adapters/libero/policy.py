@@ -8,19 +8,22 @@ from simpleharness.manipulation import so3
 from simpleharness.manipulation import contact
 from simpleharness.manipulation.trajectory import motion_budget_hint
 from simpleharness.feedback import Feedback
+from simpleharness.feedback.progress import PANDA_OPEN_GAP
 from simpleharness.manipulation import Hand, xyz
 from simpleharness.core.worker import worker
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix, quaternion
 from simpleharness.core.episode import loop, plain
 from . import precision
-from .rgb import _view
+from simpleharness.perception.inspection import CropQueue
 from simpleharness.perception.compartments import check_region
 
 GUIDE = """Control one Panda arm called 'arm'. Send a Python Cell or FINISH.
-np, math, robo, memory and print persist. Images are agentview then wrist.
+np, math, robo and print persist. memory is a list of actions. Use variables for notes.
+Camera names and image order are 'agentview' then 'wrist'.
 robo.state()['arm'] provides xyz, quat_wxyz, gap in metres, command and q.
 robo.observe(camera).rgb uses zero-based row,column. When depth is available,
-robo.locate(camera,(row,col)) returns visible surface xyz in metres or None.
+p = robo.locate(camera,(row,col)) returns a dict. Check p['xyz'] for None
+before using this visible surface point in world metres. p['method'] is 'depth'.
 robo.move('arm',xyz,rot=None) keeps orientation or accepts a WXYZ quaternion
 when full orientation is enabled. robo.gripper('arm',0) closes and 1 opens.
 Inspect result.ok, grip, status and stopped before moving again.
@@ -128,6 +131,7 @@ class Panda:
         self.limit = control_budget
         self.feedback = Feedback()
         self.goal = None
+        self.open_confirmed_at = None
         self.frames = {}
         self.depth = hasattr(self.robot,'pixel_to_3d')
         self.current = self.robot.state()
@@ -137,7 +141,7 @@ class Panda:
         self.recovery = None
         self.paused = False
         self.review_step = None
-        self.requested_views = []
+        self.crops = CropQueue()
         self.view_info = {}
         self.layout = getattr(toolkit, '_compartments', None) if self.review and self.depth else None
         self.layouts = {}
@@ -209,7 +213,7 @@ class Panda:
 
     def frame(self,name):
         if name not in ('agentview','wrist'):
-            raise ValueError('Unknown camera')
+            raise ValueError('Unknown camera. Use agentview or wrist')
         if name not in self.frames:
             frame = self.robot.observe(name)
             if frame.state.step != self.current.step:
@@ -224,47 +228,25 @@ class Panda:
             self.paired.finish.observe(self.step, images['agentview'])
             if self.paired.review_request == 'compare':
                 images.update(self.paired.finish.references(self.step))
+            elif self.paired.review_request == 'inspect':
+                images.update(self.paired.wrist_references(self.step))
             self.view_info = dict(frame_ids={name:f.id for name,f in self.frames.items()})
-            if self.requested_views:
-                self.view_info['look_views'] = [meta for meta,_ in self.requested_views]
-                images.update((meta['name'],view) for meta,view in self.requested_views)
-                self.requested_views.clear()
+            images.update(self.crops.take(self.view_info, images))
             if len(images) > 2:
                 self.view_info['image_order'] = list(images)
         return images
 
-    def queue_look(self, ids, crop, zoom, marks):
-        # Only immutable RGB frames recorded by this episode may be displayed.
-        ids = ids if isinstance(ids, list) else [ids]
-        if not ids or len(ids) + len(self.requested_views) > 8:
-            raise ValueError('Select up to eight views per Cell')
-        if type(zoom) is not int or not 1 <= zoom <= 8:
-            raise ValueError('Use integer zoom 1..8')
-        if crop is not None and (not isinstance(crop,list) or len(crop)!=4
-                                 or any(type(x) is not int for x in crop)):
-            raise ValueError('Expected four integer crop boundaries')
-        if (not isinstance(marks,list) or len(marks)>32 or
-                any(not isinstance(m,list) or len(m)!=2 or any(type(x) is not int for x in m)
-                    for m in marks)):
-            raise ValueError('Use at most 32 integer (row,col) marks')
-        pending = []
-        pixels = sum(v.shape[0]*v.shape[1] for _,v in self.requested_views)
-        for i in ids:
-            if type(i) is not int or i < 0:
-                raise ValueError('Expected a saved frame ID')
+    def resolve_view(self, source):
+        if isinstance(source, str):
+            frame = self.frame(source)
+        elif type(source) is int and source >= 0:
             try:
-                frame = self.paired.read(frame=i)
+                frame = self.paired.read(frame=source)
             except KeyError:
                 raise ValueError('Unknown frame ID in this episode') from None
-            view = _view(frame.rgb, crop, zoom, marks)
-            pixels += view.shape[0]*view.shape[1]
-            if pixels > 4194304:
-                raise ValueError('Use at most 4 megapixels of views per Cell')
-            name = f'look_{len(self.requested_views)+len(pending)}'
-            meta = dict(name=name,frame_id=i,camera=frame.camera,crop=crop,zoom=zoom,marks=marks)
-            pending.append((meta,view))
-        self.requested_views.extend(pending)
-        return [meta for meta,_ in pending]
+        else:
+            raise ValueError('Use a camera name or saved frame ID')
+        return frame.rgb, dict(frame_id=frame.id, camera=frame.camera, step=frame.state.step)
 
     def motion_path(self, args):
         if self.paired and len(args) == 6:
@@ -312,7 +294,7 @@ class Panda:
         if op == 'frame_id' and self.paired:
             return self.frame(args[0]).id
         if op == 'look' and self.paired:
-            return self.queue_look(*args)
+            return self.crops.request(self.resolve_view, *args)
         if op == 'measure' and self.paired:
             camera, box, band = args
             region = self.measure(self.frame(camera).id, box, z_band=band)
@@ -340,7 +322,7 @@ class Panda:
             name,pixel = args
             point = self.robot.pixel_to_3d(self.frame(name).id,pixel)
             if self.paired and point is not None:
-                self.paired.finish.measured_at = self.step
+                self.paired.finish.sample(self.step, name, pixel)
             return dict(xyz=point,method='depth')
         if op == 'compartments' and self.layout:
             camera, box = args
@@ -360,7 +342,7 @@ class Panda:
             self.region_check = dict(check, layout_id=key, layout_step=layout['step'],
                                      opening=opening, camera=camera, pixel_rc=pixel, step=self.step)
             if self.paired and point is not None:
-                self.paired.finish.measured_at = self.step
+                self.paired.finish.sample(self.step, camera, pixel)
                 walls = layout['openings'][opening]['wall_z_m']
                 self.region_check.update(point_z_m=round(point[2],4),
                     above_walls_m=[round(point[2]-z,4) for z in walls])
@@ -401,6 +383,18 @@ class Panda:
         else:
             _,goal = args
             if self.review:
+                # Reuse only a confirmed, fully open hand at the identical recorded
+                # state. Never coalesce a squeeze, partial release or timed-out command.
+                if (self.paired and type(goal) in (int, float) and goal == 1
+                        and self.open_confirmed_at == start and self.goal == 1
+                        and self.current.gripper_opening >= PANDA_OPEN_GAP
+                        and self.robot.state() == self.current):
+                    return dict(ok=True, status='already_open', steps_used=0, stopped=None,
+                                grip=self.feedback.signals(before), gap_m=self.current.gripper_opening,
+                                gap_delta_m=0., holding=False, settled=True, error_m=None,
+                                control_steps_left=self.limit-start, diagnostic=None,
+                                actual_delta=None, tolerance_m=None)
+                self.open_confirmed_at = None
                 receipt = self.aperture(goal)
                 if self.step > start:
                     self.goal = round(goal*10)/10 if receipt.ok else None
@@ -463,6 +457,11 @@ class Panda:
                     stall = self.paired.stall
                     if stall:
                         self.recovery.update(attempts=stall.repeats, hand_gain_m=round(stall.gain_m,5))
+                if op == 'gripper':
+                    extra['settled'] = getattr(receipt, 'settled', None)
+                    if (self.step > start and self.goal == 1 and not stop
+                            and extra['settled'] is True and gap >= PANDA_OPEN_GAP):
+                        self.open_confirmed_at = self.step
                 extra.update(self.paired.record(receipt, start, stop))
         return dict(ok=bool(receipt.ok and not stop),status=receipt.status,steps_used=self.step-start,
                     stopped=stop,error_m=receipt.error_m,
@@ -489,7 +488,7 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
             ctrl.review_step = ctrl.step
             record(dict(visual_review_requested=ctrl.step, review=review))
             if review == 'inspect':
-                return "print('No new depth check. Measure the uncertain relation or correct it before finishing.')"
+                return "print('Check the source and destination separately. Compare any lift_wrist images for identity only. Measure the object and support in current views before finishing.')"
             return "print('Check final placement against current images before ending.')"
         return code
 
