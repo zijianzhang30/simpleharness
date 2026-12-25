@@ -307,6 +307,8 @@ class Panda:
             return self.state()
         if op == 'image':
             return self.frame(args[0]).rgb
+        if op == 'estimate_steps' and self.paired:
+            return precision.estimate_steps(self.current, self.limit-self.step, *args)
         if op == 'frame_id' and self.paired:
             return self.frame(args[0]).id
         if op == 'look' and self.paired:
@@ -508,7 +510,8 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
                  perception.parent/'manipulation/trajectory.py')
         layout_digest = hashlib.sha256(b'\0'.join([layout_digest.encode(), *(p.read_bytes() for p in files)])).hexdigest()
     if precision_motion:
-        caps.update(precision_motion=True, region_measure=True, finish_comparison=True, look=True)
+        caps.update(precision_motion=True, region_measure=True, finish_comparison=True, look=True,
+                    step_estimate=True)
         guide += precision.GUIDE + motion_budget_hint()
     result = loop(ctrl,'libero-pro',instruction,reviewed_reply if review_actions else reply,
                   record,program(bool(ctrl.layout),contact_motion,precision_motion),guide,turns,seconds,

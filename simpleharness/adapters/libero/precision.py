@@ -6,6 +6,8 @@ from math import ceil, dist, isfinite
 import numpy as np
 
 from simpleharness.feedback.motion_review import MotionReview
+from simpleharness.feedback.progress import GRIP_LIMIT
+from simpleharness.manipulation.trajectory import Profile
 from simpleharness.feedback import execution_review
 from simpleharness.manipulation import so3
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix
@@ -27,6 +29,12 @@ rotation or waypoints is 20% of distance, clipped to 2-12 mm.
 Use speed 0.1 to 1. For clear travel, via=[p1,p2] blends absolute waypoints
 of the same length as the goal. Limit each leg and the overall start-to-goal
 XY displacement to 0.30 m per call. A via point cannot extend this limit.
+For multi-stage tasks compare routes before picking or retrying. Print
+robo.estimate_steps([p1,p2],speed=[1.,.5],gripper_calls=2) for separate
+absolute XYZ or six-value stops from here. Speed may also be a single ratio.
+remaining_after_reserve includes a full allowance per gripper call. Leave
+extra steps for settling, corrections and closure. Skip redundant stops only
+in clear space. Cost alone cannot verify reach, clearance or a successful grasp.
 Use move(...,preview=True) for reach and nominal steps. It cannot see collisions.
 On split_planar_move, preview separate calls. Check clearance and the measured
 endpoint after each move. Reposition first if the direct line is obstructed.
@@ -73,6 +81,8 @@ def precise_move(arm='arm',xyz=None,rot=None,*,pose=None,delta=None,speed=1.,via
         return SimpleNamespace(**request('preview',*args))
     return action('move',*args)
 robo.move=precise_move
+robo.estimate_steps=lambda stops,*,speed=1.,gripper_calls=0:request(
+    'estimate_steps',stops,speed,gripper_calls)
 robo.measure=lambda camera,box,z_band=None:request('measure',camera,box,z_band)
 """
 
@@ -149,6 +159,37 @@ def planar_limit(start, path):
         return dict(ok=False, status='split_planar_move', scope='command',
                     min_legs=ceil(distance/limit), detail='Split into separate move calls. Recheck after each move.')
     return None
+
+
+def estimate_steps(state, remaining, stops, speed, gripper_calls):
+    """Budget separate, rest-to-rest moves from measured pose without actuating."""
+    if not isinstance(stops,(tuple,list)) or not 1 <= len(stops) <= 32:
+        raise ValueError('Use 1..32 absolute stops')
+    if type(gripper_calls) is not int or not 0 <= gripper_calls <= 32:
+        raise ValueError('Expected 0..32 gripper calls')
+    speeds = speed if isinstance(speed,(tuple,list)) else [speed]*len(stops)
+    if len(speeds)!=len(stops) or any(type(s) not in (int,float) or not .1<=s<=1 for s in speeds):
+        raise ValueError('Use one speed or a speed per stop in [0.1, 1]')
+    current = np.r_[state.eef_pos, so3.log(so3.measured(state.eef_quat))]
+    costs = []
+    for i,(stop,ratio) in enumerate(zip(stops,speeds)):
+        stop = vector(stop,(3,6))
+        limit = planar_limit(current, [stop])
+        if limit:
+            return dict(limit, waypoint=i)
+        goal = current.copy()
+        goal[:3] = stop[:3]
+        if len(stop)==6:
+            goal[3:] = so3.log(so3.hand(stop[3:]))
+        ticks = Profile(current,goal,ratio).steps
+        if ticks > 150:
+            return dict(status='over_command_budget',waypoint=i,planned_steps=ticks)
+        costs.append(ticks)
+        current = goal
+    reserve = gripper_calls*GRIP_LIMIT
+    left = remaining - sum(costs) - reserve
+    return dict(status='estimate' if left>=0 else 'over_budget',move_steps=costs,
+                planned_steps=sum(costs),gripper_reserve=reserve,remaining_after_reserve=left)
 
 
 def fine_delta(state, path, kind):
@@ -234,7 +275,7 @@ class PairedFeedback:
         if self.check_lift:
             packet['lift_check'] = (
                 'Check the lifted item against the requested identity and similar items left '
-                'behind. Verify orientation and clearance for insertion and any later closure.')
+                'behind. Verify clearance and estimate_steps through release and any later closure.')
             self.check_lift = False
         if self.review_request:
             packet['finish_review'] = self.review_request
