@@ -13,7 +13,7 @@ from simpleharness.manipulation import Hand, xyz
 from simpleharness.core.worker import worker
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix, quaternion
 from simpleharness.core.episode import loop, plain
-from . import precision
+from . import placement_guard, precision
 from simpleharness.perception.inspection import CropQueue
 from simpleharness.perception.compartments import check_region
 
@@ -86,7 +86,7 @@ These tools keep the gripper command. Never force a jam or close on a payload.
 """
 
 
-def program(with_layout=False, with_contact=False, with_precision=False):
+def program(with_layout=False, with_contact=False, with_precision=False, with_protection=False):
     source = (Path(__file__).resolve().parents[1]/'llm4robot/worker.py').read_text()
     prefix,mark,tail = source.partition('class Frame:')
     if not mark or 'env = dict(robo=robo' not in tail:
@@ -112,6 +112,8 @@ robo.retreat=lambda preview=False:contact_motion('retreat',None,None,.5,preview)
 """
     if with_precision:
         layout_api += precision.API
+    if with_protection:
+        layout_api += placement_guard.API
     exports = "env['look'] = look\n" if with_precision else ""
     guard = "if item.steps_used: " if with_precision else ""
     return prefix+"""
@@ -132,7 +134,7 @@ env = dict(robo=robo, np=np, math=math, memory=memory)
 
 class Panda:
     def __init__(self, toolkit, control_budget, *, review_actions=False, contact_motion=False,
-                 precision_motion=False):
+                 precision_motion=False, protect_placements=False):
         self.source = self
         self.robot = toolkit._globals['robo']
         self.ticks = toolkit.robo._backend.env_steps
@@ -166,6 +168,9 @@ class Panda:
             self.measure = toolkit._measure
         self.paired = precision.PairedFeedback(toolkit._globals['memory']) if precision_motion else None
         self.carry_preview = precision.CarryPreview.from_toolkit(toolkit) if precision_motion else None
+        if protect_placements and not precision_motion:
+            raise ValueError('Placement protection requires calibrated precision motion')
+        self.placements = placement_guard.PlacementGuard() if protect_placements else None
 
     def enrich(self, packet, deadline):
         # Called only after the new camera pair has been captured.
@@ -176,6 +181,8 @@ class Panda:
             self.view_info = {}
         if self.recovery:
             packet['recovery'] = self.recovery
+        if self.placements and self.placements.regions:
+            packet['protected_region_ids'] = list(self.placements.regions)
         if self.region_check and self.region_check['step'] == self.step:
             packet['last_region_check'] = self.region_check
         if self.review_step == self.step:
@@ -315,6 +322,14 @@ class Panda:
             self.paired.finish.measured_at = self.step
             return dict(data, status='measured', count=len(region.points),
                         center_xyz=region.center, size_xyz=region.size, yaw_rad=region.yaw)
+        if op == 'protect' and self.placements:
+            camera, box, band = args
+            if band is None:
+                raise ValueError('Use a world Z band around the stationary object')
+            region = self.measure(self.frame(camera).id, box, z_band=band)
+            return self.placements.add(region, self.step)
+        if op == 'unprotect' and self.placements:
+            return self.placements.remove(args[0])
         if op == 'panel' and self.preview:
             camera, box = args
             return dict(self.panel(self.frame(camera).id, box), step=self.step, camera=camera)
@@ -326,6 +341,8 @@ class Panda:
                 limit = precision.planar_limit(self.current.eef_pos, path)
                 if limit:
                     return dict(limit, kind=kind, path=path)
+            if self.placements and (conflict := self.placements.conflict(self.current, path)):
+                return dict(conflict, ok=False, kind=kind, path=path)
             fine = self.paired and precision.fine_delta(self.current, path, kind) is not None
             options = {'relative':True} if kind=='delta' or fine else {}
             result = dict(self.preview(path,speed,**options), kind=kind, path=path)
@@ -382,6 +399,9 @@ class Panda:
                 limit = precision.planar_limit(self.current.eef_pos, path)
                 if limit:
                     raise ValueError(f'No motion sent. Check clearance and preview separate moves. {limit}')
+            if self.placements and (conflict := self.placements.conflict(self.current, path)):
+                return dict(conflict, ok=False, steps_used=0, stopped=conflict['status'],
+                            grip=self.feedback.signals(before), control_steps_left=self.limit-start)
             if kind in ('slide','swing','retreat'):
                 checked = self.preview(path, speed, relative=True) if fine is not None else self.preview(path, speed)
                 if not checked['ok']:
@@ -487,9 +507,9 @@ class Panda:
 
 
 def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_source,spawn=worker,
-        review_actions=False,contact_motion=False,precision_motion=False):
+        review_actions=False,contact_motion=False,precision_motion=False,protect_placements=False):
     ctrl = Panda(toolkit,control_budget,review_actions=review_actions,contact_motion=contact_motion,
-                 precision_motion=precision_motion)
+                 precision_motion=precision_motion,protect_placements=protect_placements)
     caps = dict(arms=['arm'],depth=ctrl.depth,sync=False,grip_measured=True,
                 feedback_resolution='native_command')
     def reviewed_reply(packet, images, deadline):
@@ -530,16 +550,22 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
         caps.update(precision_motion=True, region_measure=True, finish_comparison=True, look=True,
                     step_estimate=True)
         guide += precision.GUIDE + motion_budget_hint()
+    if protect_placements:
+        caps['protected_placements'] = True
+        guide += placement_guard.GUIDE
     if ctrl.carry_preview is not None:
         caps['carry_preview'] = True
         guide += precision.CARRY_GUIDE
     result = loop(ctrl,'libero-pro',instruction,reviewed_reply if review_actions else reply,
-                  record,program(bool(ctrl.layout),contact_motion,precision_motion),guide,turns,seconds,
+                  record,program(bool(ctrl.layout),contact_motion,precision_motion,protect_placements),
+                  guide,turns,seconds,
                   caps,'panda-native',spawn=spawn)
     if ctrl.layout:
         result['layout_sha256'] = layout_digest
     if precision_motion:
         modules = (precision, precision.execution_review)
+        if protect_placements:
+            modules += (placement_guard,)
         if ctrl.carry_preview is not None:
             from simpleharness.manipulation import carry_review, payload
             modules += carry_review, payload
@@ -609,7 +635,8 @@ def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start
                 result = run(toolkit,card.task_language,reply,record,control_budget=budget,
                              turns=args.turns,seconds=args.seconds,camera_source=camera_source,
                              review_actions=args.review_actions,contact_motion=args.contact_motion,
-                             precision_motion=args.precision_motion)
+                             precision_motion=args.precision_motion,
+                             protect_placements=getattr(args,'protect_placements',False))
         finally:
             planner.close()
         result.update(model=args.model,seed=cell.seed,task=cell.task,suite=cell.suite,

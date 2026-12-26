@@ -19,6 +19,29 @@ class PrecisionMotion(unittest.TestCase):
         self.ctrl = policy.Panda(self.kit,50,review_actions=True,contact_motion=True,
                                  precision_motion=True)
 
+    def test_marked_region_rejects_preview_and_execution_before_dispatch(self):
+        obstacles = np.array([[.14+x, y, .925] for x in np.arange(-.022,.023,.009)
+                              for y in np.arange(-.018,.019,.009)])
+        self.kit._measure = lambda *a, **kw: NS(points=obstacles, size=(.05,.05,.01),
+                                               center=(.14,0,.925))
+        ctrl = policy.Panda(self.kit,50,review_actions=True,contact_motion=True,
+                            precision_motion=True,protect_placements=True)
+        placement = ctrl.dispatch('protect',['agentview',[1,2,5,7],[.91,.95]])
+        self.assertEqual(placement['status'], 'protected')
+        attempt = ['arm',[.23,0,1.],None,'xyz',1.,[]]
+        for operation in ('preview','move'):
+            result = ctrl.dispatch(operation,attempt)
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['status'],'protected_region')
+            self.assertEqual(result['region_id'],placement['id'])
+            self.assertGreater(result['first_fraction'],0)
+        self.assertEqual(ctrl.step,0)
+        self.assertFalse(ctrl.paired.history)
+        higher = ['arm',[.23,0,1.20],None,'xyz',1.,[]]
+        self.assertTrue(ctrl.dispatch('preview',higher)['ok'])
+        ctrl.dispatch('unprotect',[placement['id']])
+        self.assertTrue(ctrl.dispatch('preview',attempt)['ok'])
+
     def test_carry_preview_uses_current_grasp_and_releases_cache(self):
         views = (['closed'], ['lifted'])
         self.kit._carry_views = lambda grasp, current: views

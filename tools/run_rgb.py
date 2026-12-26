@@ -110,6 +110,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
                         help='Expose panel geometry, motion previews, short slides and hinge sweeps')
     parser.add_argument('--precision-motion',action='store_true',
                         help='Restore relative and waypoint motion, measured history and paired stall images')
+    parser.add_argument('--protect-placements',action='store_true',
+                        help='Allow precise motion to guard model-marked stationary objects')
     args = parser.parse_args(argv)
     if (args.fast or args.initial_detail) and not args.shared_harness:
         parser.error('--fast and --initial-detail require --shared-harness')
@@ -117,6 +119,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
         if not args.contact_motion:
             parser.error('--precision-motion requires --contact-motion')
         args.motion_diagnostics = True
+    if args.protect_placements and not args.precision_motion:
+        parser.error('--protect-placements requires --precision-motion')
     if args.contact_motion and not args.review_actions:
         parser.error('--contact-motion requires --review-actions')
     if args.review_actions and (not args.shared_harness or not args.adaptive_motion):
