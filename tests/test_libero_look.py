@@ -9,6 +9,26 @@ from test_libero_execution_review import make_controller
 
 
 class SavedViews(unittest.TestCase):
+    def test_initial_detail_preserves_measurement_grid_and_is_sent_once(self):
+        from unittest.mock import Mock
+        robot = Mock()
+        robot.image.return_value = np.zeros((36,48,3),np.uint8)
+        original = dict(agentview=np.zeros((9,12,3),np.uint8), wrist=np.zeros((9,12,3),np.uint8))
+        packet = dict(turn=1,state=dict(step=0))
+        info,images = policy.initial_detail(packet,original,robot)
+        self.assertEqual(info['image_order'],['agentview','wrist','initial_detail'])
+        self.assertIs(images['agentview'],original['agentview'])
+        self.assertNotIn('initial_detail',original)
+        self.assertNotIn('image_order',packet)
+        _,again = policy.initial_detail(dict(turn=2),original,robot)
+        self.assertIs(again,original)
+        robot.image.assert_called_once_with('agentview',resolution='high',step=0)
+        with self.assertRaises(ValueError):
+            policy.initial_detail(dict(turn=1,state=dict(step=1)),original,robot)
+        robot.image.return_value = original['wrist']
+        with self.assertRaises(ValueError):
+            policy.initial_detail(packet,original,robot)
+
     def test_robo_look_keeps_following_queries_in_the_same_cell(self):
         host, _ = make_controller()
         def reply(packet, images, deadline):

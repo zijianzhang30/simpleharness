@@ -18,6 +18,14 @@ from simpleharness.perception.inspection import CropQueue
 from simpleharness.perception.compartments import check_region
 
 GUIDE = """Control one Panda arm called 'arm'. Send a Python Cell or FINISH.
+LIBERO stops automatically on success. If you receive a new turn, at least
+one condition is still unmet. FINISH abandons the attempt. Use it only when
+no safe, useful correction fits the remaining budget. Check every clause together.
+Identify similar objects from markings and shape before picking. Remember
+their initial positions when the instruction uses a relative description.
+For 'on', check support and centering. For 'in', check the rim and walls.
+For 'beside', check both the side and the offset along the other axis.
+When placement looks close, measure the error before moving anything else.
 np, math, robo and print persist. memory is a list of actions. Use variables for notes.
 Camera names and image order are 'agentview' then 'wrist'.
 robo.state()['arm'] provides xyz, quat_wxyz, gap in metres, command and q.
@@ -171,12 +179,14 @@ class Panda:
             packet['last_region_check'] = self.region_check
         if self.review_step == self.step:
             packet['visual_check'] = (
-                'Recheck each clause against both images. Is the object inside the intended '
-                'region relative to its boundaries, released and stable? Check any required '
-                'closure. If occluded or wrong, inspect or correct. Otherwise return FINISH.')
+                'The episode is still active. Success would have stopped it automatically. '
+                'Find an unmet condition using current images. Check identity, support, '
+                'alignment, clearance, closure and switch state as applicable. '
+                'If safe, use the remaining budget to correct the most likely mismatch. '
+                'FINISH concedes this attempt.')
             if self.paired:
                 packet['visual_check'] += (
-                    ' Compare initial_fixed and any lift_fixed_<step> views with the current scene. '
+                    ' Use only the reference views listed in image_order. '
                     'Could a requested item still be at its source? Check markings on similar items. '
                     'Depth alone cannot identify them. Verify support, release and all relations. '
                     'Compare robo.measure crops or locate the object and target edges. '
@@ -488,8 +498,8 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
             ctrl.review_step = ctrl.step
             record(dict(visual_review_requested=ctrl.step, review=review))
             if review == 'inspect':
-                return "print('Check the source and destination separately. Compare any lift_wrist images for identity only. Measure the object and support in current views before finishing.')"
-            return "print('Check final placement against current images before ending.')"
+                return "print('Use historical wrist views only for identity. Measure current source and destination, then correct a mismatch if safe.')"
+            return "print('The environment has not reported success. Inspect the unmet conditions and plan a safe correction.')"
         return code
 
     guide = GUIDE
@@ -524,6 +534,24 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
     return dict(result,camera_source=camera_source,step_limit=control_budget)
 
 
+def initial_detail(packet, images, robot):
+    """Include the reset RGB for identification only. All geometry uses the original grid."""
+    if packet['turn'] != 1:
+        return packet, images
+    if packet['state']['step'] != 0:
+        raise ValueError('Initial detail requires the reset observation')
+    rgb = np.asarray(robot.image('agentview', resolution='high', step=0))
+    h, w = images['agentview'].shape[:2]
+    if rgb.dtype != np.uint8 or rgb.shape != (4*h, 4*w, 3):
+        raise ValueError('Unexpected reset RGB dimensions')
+    frames = dict(images, initial_detail=rgb)
+    info = dict(packet, image_order=list(frames), initial_detail=(
+        'The final image is a 4x detailed view of the initial agentview for reading labels. '
+        'Use the first image for all pixel queries. Divide detail row and column by 4 '
+        'and round down to get the corresponding initial camera pixel.'))
+    return info, frames
+
+
 def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start,codex_home=None):
     """Enter through tools/run_rgb.py after camera and M3 recorder configuration."""
     import json
@@ -547,7 +575,7 @@ def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start
         toolkit._retrieval = Retrieval('M1',adaptive=False)
         planner = CodexPlanner('Output one plain Python Cell or FINISH. Follow the supplied API.',
                                workspace,args.model,play._agent_environment(codex_home=codex_home,api_key_env=None),
-                               binary=binary)
+                               binary=binary, fast=getattr(args,'fast',False))
         try:
             with (args.output/'cells.jsonl').open('x') as log:
                 def record(row):
@@ -555,6 +583,8 @@ def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start
 
                 def reply(packet,images,deadline):
                     toolkit._cell_index = packet['turn']
+                    if getattr(args,'initial_detail',False):
+                        packet, images = initial_detail(packet,images,robot)
                     packet = plain(packet)
                     record(dict(observation=packet))
                     snapshot = json.dumps(packet),tuple(_to_png(im) for im in images.values())
@@ -569,6 +599,7 @@ def run_episode(play,host,cell,args,budget,camera_source,binary,*,validate_start
         finally:
             planner.close()
         result.update(model=args.model,seed=cell.seed,task=cell.task,suite=cell.suite,
+                      service_tier=planner.service_tier, initial_detail=getattr(args,'initial_detail',False),
                       success=bool(robot._backend.solved()),status='completed')
         (args.output/'result.json').write_text(json.dumps(result,indent=2))
         return result

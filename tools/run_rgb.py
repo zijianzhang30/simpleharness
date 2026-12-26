@@ -102,6 +102,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     parser.add_argument("--no-prefetch", action="store_true", help="disable speculative planning in duplex")
     parser.add_argument("--no-stream", action="store_true", help="wait for full plans in duplex")
     parser.add_argument('--shared-harness',action='store_true',help='Use shared-v1 on a fresh LIBERO-Pro episode')
+    parser.add_argument('--fast',action='store_true',help='Require Fast service for the shared LIBERO planner')
+    parser.add_argument('--initial-detail',action='store_true',help='Include the recorded high-resolution initial fixed RGB once')
     parser.add_argument('--review-actions',action='store_true',
                         help='Enable monitored partial opening, stall recovery and visual review')
     parser.add_argument('--contact-motion',action='store_true',
@@ -109,6 +111,8 @@ def main(argv=None, *, fixed_camera=None, check_start=None, env_entry=None, code
     parser.add_argument('--precision-motion',action='store_true',
                         help='Restore relative and waypoint motion, measured history and paired stall images')
     args = parser.parse_args(argv)
+    if (args.fast or args.initial_detail) and not args.shared_harness:
+        parser.error('--fast and --initial-detail require --shared-harness')
     if args.precision_motion:
         if not args.contact_motion:
             parser.error('--precision-motion requires --contact-motion')

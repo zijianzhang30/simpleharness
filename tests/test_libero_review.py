@@ -105,4 +105,8 @@ class LiberoReview(unittest.TestCase):
             self.assertEqual(row['turns'], min(turns, 2))
             self.assertEqual(row['step'], 0)
             self.assertEqual('visual_check' in packets[-1], turns > 1)
+            self.assertIn('stops automatically on success', packets[0]['api'])
+            if turns > 1:
+                self.assertIn('FINISH concedes', packets[-1]['visual_check'])
+                self.assertNotIn('Otherwise return FINISH', packets[-1]['visual_check'])
             self.assertEqual(row['reason'], 'finish')

@@ -9,10 +9,12 @@ from time import monotonic
 class CodexPlanner:
     """One ephemeral thread per episode. Restart after interruption or an invalid stream."""
 
-    def __init__(self, prompt, workspace, model, env, *, binary="codex", effort="high", config=()):
+    def __init__(self, prompt, workspace, model, env, *, binary="codex", effort="high", config=(), fast=False):
         self.prompt, self.workspace, self.model = prompt, workspace, model
         self.env, self.binary, self.effort = env, binary, effort
-        self.config = tuple(config)
+        self.fast = fast
+        self.service_tier = None
+        self.config = tuple(config) + (('service_tier="fast"',) if fast else ())
         self.process = None
         self.number = 0
 
@@ -89,6 +91,9 @@ class CodexPlanner:
                                    ephemeral=True, sandbox="read-only", approvalPolicy="never"))
                 if thread["model"] != self.model:
                     raise RuntimeError("unexpected planner model")
+                self.service_tier = thread.get("serviceTier")
+                if self.fast and self.service_tier != "priority":
+                    raise RuntimeError("Fast requested but planner did not confirm priority")
                 self.tid = thread["thread"]["id"]
             state, images = snapshot
             text = (self.prompt + "\n" if fresh else "") + state

@@ -19,7 +19,8 @@ for line in sys.stdin:
         send(id=req['id'],result={})
     if method=='thread/start':
         assert req['params']['sandbox']=='read-only'
-        send(id=req['id'],result={'model':'fake','thread':{'id':'t'}})
+        tier='priority' if 'service_tier="fast"' in sys.argv else None
+        send(id=req['id'],result={'model':'fake','thread':{'id':'t'},'serviceTier':tier})
     if method=='turn/start':
         body=req['params']
         tid=str(req['id'])
@@ -65,6 +66,17 @@ class Transport(unittest.TestCase):
         pid=self.planner.process.pid
         self.assertEqual(self.call('two'),['[0,','["finish"]]'])
         self.assertEqual(self.planner.process.pid,pid)
+
+    def test_fast_requires_confirmed_priority_before_model_call(self):
+        p=self.planner
+        self.planner=CodexPlanner(p.prompt,p.workspace,p.model,p.env,binary=p.binary,fast=True)
+        self.addCleanup(self.planner.close)
+        self.assertTrue(self.call('one'))
+        self.assertEqual(self.planner.service_tier,'priority')
+        self.planner.close()
+        self.planner.config=()
+        with self.assertRaisesRegex(RuntimeError,'confirm priority'):
+            self.call('two')
 
     def test_stale_mismatched_and_disconnected(self):
         for command in ['bad','stale','disconnect']:
