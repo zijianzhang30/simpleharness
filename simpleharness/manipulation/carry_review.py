@@ -1,4 +1,4 @@
-"""Advisory review of a straight, fixed-attitude transfer after a measured lift.
+"""Advisory review of a single-segment transfer after a measured lift.
 
 The caller supplies visible payload samples in the measured tool frame and
 other surfaces in world coordinates, both at the start of the transfer.
@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from math import ceil, hypot
 
 import numpy as np
+
+from . import so3
 
 
 @dataclass(frozen=True)
@@ -26,19 +28,29 @@ def _xyz(value, cloud=False):
     return values
 
 
-def _first_near(tree, samples, start, end, margin):
-    """Conservative sampling along a translation of the visible surface.
+def _rotation_matrix(value):
+    matrix = np.asarray(value, dtype=float)
+    if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
+            or not np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-5)
+            or not np.isclose(np.linalg.det(matrix), 1, atol=1e-5)):
+        raise ValueError('Expected a proper tool rotation')
+    return matrix
 
-    For a closest approach inside a segment, the nearest sample is at most
-    half a step away along the path. Both endpoints are also evaluated.
-    """
+
+def _first_near(tree, samples, start, end, margin, rotation_vector=None):
+    """Sample the visible surface along the translation and shortest rotation."""
     delta = end - start
     length = np.linalg.norm(delta)
-    count = max(1, ceil(length/.010))
-    radius = hypot(margin, length/(2*count))
+    angle = np.linalg.norm(rotation_vector) if rotation_vector is not None else 0.
+    arc_length = angle * np.linalg.norm(samples, axis=1).max() if angle else 0.
+    count = max(1, ceil((length + arc_length)/.010))
+    # Curved trajectories may curve away from the closest approach. Use a
+    # triangle bound on intersample displacement. Straight paths use Pythagoras.
+    radius = margin+(length+arc_length)/(2*count) if angle else hypot(margin, length/(2*count))
     for i in range(count+1):
         fraction = i/count
-        points = samples + start + fraction*delta
+        rotated = samples @ so3.exp(fraction*rotation_vector).T if angle else samples
+        points = rotated + start + fraction*delta
         distances, ids = tree.query(points, distance_upper_bound=radius)
         nearest = distances.argmin()
         if np.isfinite(distances[nearest]):
@@ -46,11 +58,12 @@ def _first_near(tree, samples, start, end, margin):
     return None
 
 
-def review_transfer(samples, obstacles, position, rotation, target, *, margin=.015, max_lift=.08):
+def review_transfer(samples, obstacles, position, rotation, target, *,
+                    target_rotation=None, margin=.015, max_lift=.08):
     """Flag observed surfaces near a rigidly carried object, with a possible staging height.
 
-    Only use this for a single translation with unchanged hand attitude. The
-    hint raises the start AND endpoint. It does not reach the original goal.
+    With a target rotation, use the same shortest arc as a direct Panda pose
+    command. The hint raises both the start and the endpoint.
     Check reach, hand clearance and the new scene before any descent. Visible
     samples give incomplete coverage, especially on the underside of a grasp.
     """
@@ -59,11 +72,8 @@ def review_transfer(samples, obstacles, position, rotation, target, *, margin=.0
     points = _xyz(samples, cloud=True)
     environment = _xyz(obstacles, cloud=True)
     start, end = _xyz(position), _xyz(target)
-    R = np.asarray(rotation, dtype=float)
-    if (R.shape != (3, 3) or not np.isfinite(R).all()
-            or not np.allclose(R.T @ R, np.eye(3), atol=1e-5)
-            or not np.isclose(np.linalg.det(R), 1, atol=1e-5)):
-        raise ValueError('Expected measured tool rotation')
+    R = _rotation_matrix(rotation)
+    turn = so3.log(_rotation_matrix(target_rotation) @ R.T) if target_rotation is not None else None
     if not (.001 <= margin <= .05 and 0 <= max_lift <= .15):
         raise ValueError('Invalid review distances')
     travel = end-start
@@ -71,7 +81,7 @@ def review_transfer(samples, obstacles, position, rotation, target, *, margin=.0
         raise ValueError('Expected a nonzero local transfer of at most one metre')
     points = points @ R.T
     tree = cKDTree(environment)
-    hit = _first_near(tree, points, start, end, margin)
+    hit = _first_near(tree, points, start, end, margin, turn)
     if hit is None:
         return TransferReview('no_visible_conflict', None, None, None)
     if hit[0] == 0:
@@ -86,6 +96,6 @@ def review_transfer(samples, obstacles, position, rotation, target, *, margin=.0
             offset = np.array([0., 0., rise])
             if _first_near(tree, points, start, start+offset, margin):
                 break
-            if not _first_near(tree, points, start+offset, end+offset, margin):
+            if not _first_near(tree, points, start+offset, end+offset, margin, turn):
                 return TransferReview('visible_conflict', *hit, rise)
     return TransferReview('visible_conflict', *hit, None)

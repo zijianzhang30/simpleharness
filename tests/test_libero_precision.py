@@ -59,6 +59,21 @@ class PrecisionMotion(unittest.TestCase):
         carry.after_action(slip, lift, 'stalled', True)
         self.assertIsNone(carry.inspect(lift, path, 'xyz'))
 
+    def test_carry_preview_raises_pose_without_dropping_orientation(self):
+        carry = precision.CarryPreview(lambda a,b: ([], []))
+        carry.grasp = NS(step=0, eef_pos=(0, 0, .9))
+        state = NS(step=1, eef_pos=(0, 0, 1.), eef_quat=(0, 0, 0, 1))
+        offset = .08/np.sqrt(2)
+        payload = NS(samples=[[.08, 0, -.02]], obstacles=[[.1+offset, offset, .98]])
+        grip_rotation = so3.exp([0., 0., np.pi/2])
+        pose = [.2, 0, 1., *so3.angles(grip_rotation)]
+        with patch.object(precision, 'estimate_payload', return_value=payload):
+            result = carry.inspect(state, [pose], 'pose')
+        self.assertEqual(result['status'], 'visible_conflict')
+        self.assertNotIn('raised_target_xyz', result)
+        self.assertEqual(result['raised_pose'][3:], pose[3:])
+        self.assertGreater(result['raised_pose'][2], pose[2])
+
     def test_delta_conventions(self):
         s = self.ctrl.current
         path, kind, speed = precision.path(s, ['arm',[.01,0,0,0,.3,0],None,'delta',.4,[]])

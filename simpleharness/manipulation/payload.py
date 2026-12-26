@@ -100,6 +100,42 @@ def estimate_payload(grasp, state, views):
     return _segment(initial, current, state, views[0], wrist)
 
 
+def recheck_raised_payload(verified_state, verified, state, fixed_view):
+    """Register a verified payload against fresh depth after a short vertical lift."""
+    from scipy.spatial import cKDTree
+
+    dx, dy, dz = np.subtract(state.eef_pos, verified_state.eef_pos)
+    rotation = so3.measured(state.eef_quat)
+    change = so3.log(rotation @ so3.measured(verified_state.eef_quat).T)
+    if (state.step <= verified_state.step or not .02 <= dz <= .10 or np.hypot(dx, dy) > .012
+            or np.linalg.norm(change) > .10
+            or abs(state.gripper_opening-verified_state.gripper_opening) >= .004):
+        raise PlanRejected("expected a short vertical lift with a stable grasp")
+    points, local, hand, nearby = _observe(state, [fixed_view])
+    candidates = local[nearby]
+    if len(candidates) < 60:
+        raise PlanRejected("insufficient current payload depth")
+    radius = .008
+    support = float(np.mean(cKDTree(candidates).query(verified.samples)[0] < radius))
+    if support < .80:
+        raise PlanRejected("verified payload does not match the raised observation")
+    matching = cKDTree(verified.samples).query(candidates)[0] < radius
+    if np.count_nonzero(matching) < 60:
+        raise PlanRejected("insufficient observed payload support")
+    obstacles = ~hand
+    matched_ids = np.flatnonzero(nearby)[matching]
+    static_gap = cKDTree(verified.obstacles).query(points[matched_ids])[0]
+    # Avoid attributing a fixed surface already seen at the previous pose
+    # to the object simply because it lies close to the predicted shape.
+    explained = static_gap > .009
+    if np.mean(explained) < .70:
+        raise PlanRejected("raised matches overlap earlier fixed geometry")
+    obstacles[matched_ids[explained]] = False
+    if not obstacles.any():
+        raise PlanRejected("missing background after payload registration")
+    return Payload(points[obstacles], verified.samples, verified.spheres, support)
+
+
 def _wrist_matches(first, initial_views, state, views):
     """A wrist camera moves with the tool. Check the mount at both exposures."""
     from scipy.spatial import cKDTree

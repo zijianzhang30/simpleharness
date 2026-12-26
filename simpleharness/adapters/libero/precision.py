@@ -12,7 +12,7 @@ from simpleharness.manipulation.trajectory import Profile
 from simpleharness.feedback import execution_review
 from simpleharness.manipulation import so3
 from simpleharness.manipulation.carry_review import review_transfer
-from simpleharness.manipulation.payload import estimate_payload
+from simpleharness.manipulation.payload import estimate_payload, recheck_raised_payload
 from simpleharness.manipulation.planning import PlanRejected
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix
 
@@ -74,8 +74,10 @@ After a full close with possible contact, lift at least 4 cm when safe and
 confirm the object moved with the hand. Preview the next straight transfer
 with robo.move('arm',xyz,preview=True). If present, inspect p.carry['status']
 before moving. A visible_conflict flags an observed surface near the payload.
-If lift_xyz and raised_target_xyz are present, preview and execute the lift
-first, then recheck the scene and preview the raised transfer separately.
+If lift_xyz is present, preview and execute the lift first, then recheck
+the scene and preview the raised transfer. Use raised_target_xyz for a
+translation or raised_pose with robo.move(pose=...,preview=True) for a
+six-value pose. The latter checks the shortest rotation.
 Those points only stage the transfer. Recheck placement before descending.
 near_at_start calls for inspecting the current grasp and nearby surfaces.
 No result, insufficient_evidence or no_visible_conflict leaves clearance
@@ -90,6 +92,7 @@ class CarryPreview:
     def __init__(self, views):
         self.views = views
         self.grasp = None
+        self.verified_lift = None
         self.cache = None
 
     @classmethod
@@ -103,35 +106,57 @@ class CarryPreview:
         self.cache = None
         if receipt.action == 'gripper':
             self.grasp = state if closed and not stop and receipt.holding is True else None
+            self.verified_lift = None
         elif (receipt.holding is not True or (stop and stop.startswith('arm_'))
               or getattr(getattr(receipt, 'diagnostic', None), 'possible_slip', False)):
             self.grasp = None
+            self.verified_lift = None
+
+    def _estimate(self, state):
+        anchors, current = self.views(self.grasp, state)
+        try:
+            return estimate_payload((self.grasp, anchors), state, current)
+        except PlanRejected:
+            if self.verified_lift is None:
+                raise
+            # Finger seating can change slightly after closing. The fallback
+            # still needs strong evidence from the new depth observation.
+            previous, payload = self.verified_lift
+            return recheck_raised_payload(previous, payload, state, current[0])
 
     def inspect(self, state, path, kind):
         grasp = self.grasp
         if (grasp is None or kind not in ('move', 'xyz', 'pose', 'delta')
-                or len(path) != 1 or len(path[0]) != 3
+                or len(path) != 1 or len(path[0]) not in (3, 6)
                 or state.eef_pos[2] - grasp.eef_pos[2] < .04):
             return None
-        dx, dy, dz = np.subtract(path[0], state.eef_pos)
+        target = path[0]
+        dx, dy, dz = np.subtract(target[:3], state.eef_pos)
         if np.hypot(dx, dy) < max(.04, 2*abs(dz)):
             return None
         if self.cache is None or self.cache[0] != state.step:
             try:
-                anchors, current = self.views(grasp, state)
-                payload = estimate_payload((grasp, anchors), state, current)
+                payload = self._estimate(state)
             except PlanRejected:
                 payload = None
+            if payload is not None:
+                self.verified_lift = state, payload
             self.cache = state.step, payload
         payload = self.cache[1]
         if payload is None:
             return dict(status='insufficient_evidence')
+        rotation = so3.hand(target[3:]) if len(target) == 6 else None
         result = asdict(review_transfer(payload.samples, payload.obstacles, state.eef_pos,
-                                       so3.measured(state.eef_quat), path[0]))
+                                       so3.measured(state.eef_quat), target[:3],
+                                       target_rotation=rotation))
         if result['lift_m'] is not None:
             lift = np.array([0., 0., result['lift_m']])
-            result.update(lift_xyz=np.add(state.eef_pos, lift).tolist(),
-                          raised_target_xyz=np.add(path[0], lift).tolist())
+            result['lift_xyz'] = np.add(state.eef_pos, lift).tolist()
+            raised = np.add(target[:3], lift).tolist()
+            if rotation is None:
+                result['raised_target_xyz'] = raised
+            else:
+                result['raised_pose'] = [*raised, *target[3:]]
         return result
 
 

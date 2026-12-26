@@ -1,10 +1,12 @@
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 import numpy as np
 
 from simpleharness.geometry import Camera
 from simpleharness.payload import estimate_payload
+from simpleharness.manipulation.payload import Payload, recheck_raised_payload
 from simpleharness.planning import PlanRejected
 
 
@@ -24,6 +26,25 @@ class PayloadTests(unittest.TestCase):
 
     def estimate(self):
         return estimate_payload((self.first, [(self.cam, self.a)]), self.last, [(self.cam, self.b)])
+
+    def test_short_vertical_recheck_requires_new_observed_geometry(self):
+        samples = np.array([[i*.004,j*.004,.04] for i in range(-4,5) for j in range(-4,5)])
+        obstacles = np.array([[.1, .1, .80], [.1, .07, .80]])
+        start = NS(step=1, eef_pos=(0.,0.,.9), eef_quat=(0,0,0,1), gripper_opening=.022)
+        lifted = NS(step=2, eef_pos=(0.,0.,.937), eef_quat=start.eef_quat, gripper_opening=.02)
+        points = np.vstack((samples+lifted.eef_pos, obstacles))
+        near = np.arange(len(points)) < len(samples)
+        envelope = np.array([[0.,0.,.04,.03]])
+        previous = Payload(obstacles,samples,envelope,1.)
+        observed = (points, points-lifted.eef_pos, np.zeros(len(points),dtype=bool), near)
+        with patch('simpleharness.manipulation.payload._observe',return_value=observed):
+            result = recheck_raised_payload(start,previous,lifted,None)
+            np.testing.assert_array_equal(result.obstacles, obstacles)
+            self.assertEqual(result.support,1.)
+            with self.assertRaisesRegex(PlanRejected,'fixed geometry'):
+                recheck_raised_payload(start,Payload(points,samples,envelope,1.),lifted,None)
+            with self.assertRaisesRegex(PlanRejected,'stable grasp'):
+                recheck_raised_payload(start,previous,NS(**(vars(lifted) | {'gripper_opening': .01})),None)
 
     def test_moving_object_and_fixed_obstacle(self):
         result = self.estimate()

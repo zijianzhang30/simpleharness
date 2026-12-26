@@ -1,4 +1,4 @@
-"""Replay straight transfers from archived measurements without model or simulator calls."""
+"""Replay single-segment transfers from archived measurements without model or simulator calls."""
 import argparse
 from dataclasses import asdict
 import json
@@ -32,12 +32,12 @@ def _direct_moves(path):
             args = row.get('args') or ()
             if (row.get('op') == 'move' and (row.get('value') or {}).get('steps_used')
                     and len(args) == 6 and args[3] in ('xyz', 'pose', 'delta')
-                    and not args[5] and args[2] is None and len(args[1]) == 3):
+                    and not args[5]):
                 yield row['step']
 
 
 def review_episode(path, fixed, mount):
-    """Review the first straight move immediately after each measured lift.
+    """Review the first single-segment move immediately after each measured lift.
 
     Each prediction uses only the requested target and observations available
     before dispatch. Control ticks identify commands. Frame steps index images.
@@ -68,8 +68,10 @@ def review_episode(path, fixed, mount):
                 continue
             first, grasp = grasp, None
             target = e['target']
-            if (start not in direct or len(target) != 3
-                    or np.linalg.norm(np.subtract(target[:2], hand.eef_pos[:2])) < .04):
+            if start not in direct or len(target) not in (3, 6):
+                continue
+            dx, dy, dz = np.subtract(target[:3], hand.eef_pos)
+            if np.hypot(dx, dy) < max(.04, 2*abs(dz)):
                 continue
             row = dict(tick=start, grasp_frame=first.step, lift_frame=hand.step, target=target)
             try:
@@ -79,7 +81,8 @@ def review_episode(path, fixed, mount):
                 yield dict(row, status='insufficient_evidence', detail=str(error))
                 continue
             result = review_transfer(payload.samples, payload.obstacles, hand.eef_pos,
-                                     so3.measured(hand.eef_quat), target)
+                                     so3.measured(hand.eef_quat), target[:3],
+                                     target_rotation=so3.hand(target[3:]) if len(target) == 6 else None)
             yield dict(row, **asdict(result))
 
 

@@ -2,6 +2,7 @@ import unittest
 
 import numpy as np
 
+from simpleharness.manipulation import so3
 from simpleharness.manipulation.carry_review import review_transfer
 
 
@@ -42,6 +43,21 @@ class CarryReviewTests(unittest.TestCase):
         empty = review_transfer(*args, np.eye(3), [.01, 0, .1], margin=.001)
         self.assertEqual(empty.status, 'no_visible_conflict')
         self.assertIsNone(empty.lift_m)
+
+    def test_sweep_catches_conflict_caused_only_by_turning(self):
+        rotation = so3.exp([0., 0., np.pi/2])
+        sample = [[.08, 0., -.02]]
+        offset = .08/np.sqrt(2)
+        obstacle = [[.1+offset, offset, .08]]
+        options = dict(margin=.002)
+        straight = review_transfer(sample, obstacle, [0, 0, .1], np.eye(3),
+                                   [.2, 0, .1], **options)
+        turning = review_transfer(sample, obstacle, [0, 0, .1], np.eye(3),
+                                  [.2, 0, .1], target_rotation=rotation, **options)
+        self.assertEqual(straight.status, 'no_visible_conflict')
+        self.assertEqual(turning.status, 'visible_conflict')
+        self.assertLess(abs(turning.first_fraction-.5), .06)
+        self.assertEqual(turning.lift_m, .01)
 
     def test_reject_missing_or_invalid_inputs(self):
         for points in ([], [[float('nan'), 0, 0]], [0, 0, 0]):
