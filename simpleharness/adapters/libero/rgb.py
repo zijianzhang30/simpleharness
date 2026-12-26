@@ -304,6 +304,23 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
             raise ValueError("camera calibration and frame dimensions differ")
         return f, cam
 
+    def carry_views(grasp, current):
+        """Return matched calibrated depth pairs from two measured hand poses."""
+        anchors, observations = [], []
+        # The payload estimator segments the fixed scene first. The wrist
+        # may corroborate the payload but never supplies the obstacle map.
+        for name in ('agentview', 'wrist'):
+            try:
+                old_frame, old_camera = calibrated_frame(capture(grasp, name).id)
+                new_frame, new_camera = calibrated_frame(capture(current, name).id)
+            except (KeyError, ValueError):
+                if name == 'wrist':
+                    continue
+                raise
+            anchors.append((old_camera, old_frame.depth))
+            observations.append((new_camera, new_frame.depth))
+        return anchors, observations
+
     def measure(frame_id, box, *, z_band=None):
         from simpleharness.perception.measure import measure_region
         f, cam = calibrated_frame(frame_id)
@@ -833,6 +850,8 @@ def bind_rgb(toolkit, *, record=None, control_steps=None, joint_positions=None, 
         toolkit._compartments = layout
         toolkit._panel = panel_geometry
         toolkit._measure = measure
+        if dual_rgb:
+            toolkit._carry_views = carry_views
         if region_measure:
             toolkit._globals["robo"].measure = measure
         if enable_heightmap:

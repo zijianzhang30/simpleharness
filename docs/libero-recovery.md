@@ -15,9 +15,12 @@ Run with `--shared-harness --adaptive-motion --motion-diagnostics --review-actio
 
 - Request `robo.move(delta=[dx, dy, dz], speed=.5)` for small world-frame offsets. The optional last three elements are a hand-frame rotation vector. Relative actions retain the original controller's 2–12 mm tolerance rule.
 - Use `robo.move(pose=[x,y,z,pitch,yaw], via=[...])` for absolute motion, optionally adding roll. Intermediate points match the endpoint dimension. For a WXYZ rotation use `robo.move('arm', xyz, rot)`. Preview checks kinematics and nominal timing. Verify clearance visually.
+- With calibrated RGB-D and SciPy, a straight transfer preview after a measured lift can also return `p.carry`. A `visible_conflict` identifies a surface near the swept payload. When the preview supplies `lift_xyz` and `raised_target_xyz`, preview the lift, then take a fresh observation before previewing the raised transfer. Check the placement approach separately. `p.ok` reports the existing kinematic and step checks. The payload check covers visible surfaces and can return `insufficient_evidence` when the object is occluded.
 - The agent receives measured hand axes, up to five executed transitions with signed errors, and paired pre-stall images when they add new evidence. Visual comparisons are conditional on matching camera timestamps and transition IDs. The environment remains the only scorer.
 
 ## Paired diagnostic
+
+For the microwave task `libero_10_task_t9`, script-only replays reproduced the original grasp and transfer at initial states 10 and 12. Both original paths disturbed the adjacent mug. The preview suggested raising the payload by 30 mm and 50 mm respectively before translating. Both raised paths preserved the grasp and left the adjacent mug upright. The transfers required six and four extra control steps respectively. These replays ended after the transfer, before insertion and door closure.
 
 Run `python -m experiments.libero_regression OLD_DIR SCREEN_DIR` with the original Astra scores and v3 screen directories. The selector checks seed 10, live model, skill setting, budgets, and exact settled-state hashes. It returns only tasks passed by v1 and failed by v3. Rerun each such case once. Do not pool these selected trials with the screen or use them to infer an overall success rate. Model transports and prompts changed between v1 and v3. A positive recovery result cannot isolate any individual mechanism.
 

@@ -165,6 +165,7 @@ class Panda:
         if precision_motion:
             self.measure = toolkit._measure
         self.paired = precision.PairedFeedback(toolkit._globals['memory']) if precision_motion else None
+        self.carry_preview = precision.CarryPreview.from_toolkit(toolkit) if precision_motion else None
 
     def enrich(self, packet, deadline):
         # Called only after the new camera pair has been captured.
@@ -327,7 +328,12 @@ class Panda:
                     return dict(limit, kind=kind, path=path)
             fine = self.paired and precision.fine_delta(self.current, path, kind) is not None
             options = {'relative':True} if kind=='delta' or fine else {}
-            return dict(self.preview(path,speed,**options), kind=kind, path=path)
+            result = dict(self.preview(path,speed,**options), kind=kind, path=path)
+            if result['ok'] and self.carry_preview is not None:
+                carry = self.carry_preview.inspect(self.current, path, kind)
+                if carry is not None:
+                    result['carry'] = carry
+            return result
         if op == 'locate' and self.depth:
             name,pixel = args
             point = self.robot.pixel_to_3d(self.frame(name).id,pixel)
@@ -457,6 +463,8 @@ class Panda:
             elif self.preview and self.step > start:
                 self.recovery = None
             self.paused = bool(stop)
+            if self.carry_preview is not None:
+                self.carry_preview.after_action(receipt, self.current, stop, self.goal == 0)
             if self.paired:
                 self.paired.after_action(receipt, start, before['arm'], after['arm'], path)
                 if receipt.status == 'stalled' and op == 'move':
@@ -522,6 +530,9 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
         caps.update(precision_motion=True, region_measure=True, finish_comparison=True, look=True,
                     step_estimate=True)
         guide += precision.GUIDE + motion_budget_hint()
+    if ctrl.carry_preview is not None:
+        caps['carry_preview'] = True
+        guide += precision.CARRY_GUIDE
     result = loop(ctrl,'libero-pro',instruction,reviewed_reply if review_actions else reply,
                   record,program(bool(ctrl.layout),contact_motion,precision_motion),guide,turns,seconds,
                   caps,'panda-native',spawn=spawn)
@@ -529,6 +540,9 @@ def run(toolkit,instruction,reply,record,*,control_budget,turns,seconds,camera_s
         result['layout_sha256'] = layout_digest
     if precision_motion:
         modules = (precision, precision.execution_review)
+        if ctrl.carry_preview is not None:
+            from simpleharness.manipulation import carry_review, payload
+            modules += carry_review, payload
         result['precision_sha256'] = hashlib.sha256(
             b'\0'.join(Path(m.__file__).read_bytes() for m in modules)).hexdigest()
     return dict(result,camera_source=camera_source,step_limit=control_budget)

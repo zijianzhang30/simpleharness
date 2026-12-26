@@ -634,6 +634,32 @@ class RGBTests(unittest.TestCase):
             with self.assertRaises((TypeError, ValueError)):
                 r.pixel_to_3d(fid, rc)
 
+    def test_carry_views_keep_fixed_first_and_use_saved_pose(self):
+        for has_wrist in (False, True):
+            def camera(name, step):
+                if name == "wrist" and not has_wrist:
+                    raise ValueError("wrist calibration unavailable")
+                pose = np.eye(4)
+                pose[0, 3] = 7. if name == "agentview" else step
+                return Camera(np.eye(3), pose, 12, 9)
+
+            def depth(name, step):
+                return np.full((9, 12), step + (1. if name == "agentview" else 3.))
+
+            host = Host()
+            bind_rgb(host, dual_rgb=True, camera_reader=camera, depth_reader=depth)
+            robot = host._globals["robo"]
+            anchor = robot.state()
+            robot.move(delta=[.04, 0, 0])
+            old, new = host._carry_views(anchor, robot.state())
+            self.assertEqual([z[0, 0] for _, z in old], [1., 3.] if has_wrist else [1.])
+            self.assertEqual([z[0, 0] for _, z in new], [2., 4.] if has_wrist else [2.])
+            self.assertEqual(new[0][0].camera_to_world[0, 3], 7.)
+            if has_wrist:
+                self.assertEqual(old[1][0].camera_to_world[0, 3], 0.)
+                self.assertEqual(new[1][0].camera_to_world[0, 3], 1.)
+            self.assertEqual(host.robo.ticks, 4)
+
     def test_depth_buffer_checks(self):
         server = NS(build_env_cfg=lambda: NS(init_params=NS(camera_depths=False)))
         configure_depth(server, True)

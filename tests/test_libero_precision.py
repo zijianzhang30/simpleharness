@@ -2,11 +2,13 @@
 import json
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from simpleharness.adapters.libero import policy, precision
 from simpleharness.manipulation import so3
+from simpleharness.manipulation.planning import PlanRejected
 from test_aligned import fixed_script
 from test_contact_motion import fixture
 
@@ -16,6 +18,46 @@ class PrecisionMotion(unittest.TestCase):
         self.kit = fixture()
         self.ctrl = policy.Panda(self.kit,50,review_actions=True,contact_motion=True,
                                  precision_motion=True)
+
+    def test_carry_preview_uses_current_grasp_and_releases_cache(self):
+        views = (['closed'], ['lifted'])
+        self.kit._carry_views = lambda grasp, current: views
+        ctrl = policy.Panda(self.kit, 50, review_actions=True, contact_motion=True,
+                            precision_motion=True)
+        carry = ctrl.carry_preview
+        args = ['arm', [.2, 0, 1.06], None, 'xyz', 1., []]
+        self.assertNotIn('carry', ctrl.dispatch('preview', args))
+        close = NS(steps=3, action='gripper', holding=True)
+        anchor = ctrl.current
+        carry.after_action(close, anchor, None, True)
+        self.assertNotIn('carry', ctrl.dispatch('preview', args))
+        self.kit.robo.step = 1
+        self.kit.robo.pos[2] += .06
+        ctrl.current = ctrl.robot.state()
+        payload = NS(samples=[[0., 0., -.06]], obstacles=[[.1, 0, 1.]])
+        with patch.object(precision, 'estimate_payload', return_value=payload) as estimate:
+            plan = ctrl.dispatch('preview', args)
+            self.assertTrue(plan['ok'])
+            self.assertEqual(plan['carry']['status'], 'visible_conflict')
+            np.testing.assert_allclose(plan['carry']['raised_target_xyz'], [.2, 0, 1.08])
+            self.assertEqual(ctrl.dispatch('preview', args), plan)
+            estimate.assert_called_once_with((anchor, views[0]), ctrl.current, views[1])
+        self.assertEqual(ctrl.step, 0)
+        self.assertFalse(ctrl.paired.history)
+        carry.after_action(close, ctrl.current, None, False)
+        self.assertNotIn('carry', ctrl.dispatch('preview', args))
+
+    def test_carry_preview_insufficient_depth_and_measured_slip(self):
+        carry = precision.CarryPreview(lambda a,b: ([], []))
+        grip = NS(step=1, eef_pos=(0, 0, .9))
+        lift = NS(step=2, eef_pos=(0, 0, 1.))
+        path = [[.2, 0, 1.]]
+        carry.after_action(NS(steps=2, action='gripper', holding=True), grip, None, True)
+        with patch.object(precision, 'estimate_payload', side_effect=PlanRejected('occluded')):
+            self.assertEqual(carry.inspect(lift, path, 'xyz'), dict(status='insufficient_evidence'))
+        slip = NS(steps=3, action='move', holding=True, diagnostic=NS(possible_slip=True))
+        carry.after_action(slip, lift, 'stalled', True)
+        self.assertIsNone(carry.inspect(lift, path, 'xyz'))
 
     def test_delta_conventions(self):
         s = self.ctrl.current

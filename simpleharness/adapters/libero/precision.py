@@ -1,6 +1,7 @@
 """Optional LIBERO-only fine motion and paired feedback for the shared loop."""
 from collections import deque
 from dataclasses import asdict
+from importlib.util import find_spec
 from math import ceil, dist, isfinite
 
 import numpy as np
@@ -10,6 +11,9 @@ from simpleharness.feedback.progress import GRIP_LIMIT
 from simpleharness.manipulation.trajectory import Profile
 from simpleharness.feedback import execution_review
 from simpleharness.manipulation import so3
+from simpleharness.manipulation.carry_review import review_transfer
+from simpleharness.manipulation.payload import estimate_payload
+from simpleharness.manipulation.planning import PlanRejected
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix
 
 
@@ -64,6 +68,71 @@ During final review, use fresh depth samples on the object and support or
 robo.check_region. Compare labeled reference images only with the fixed view.
 An open gripper, a moved hand or a single inside pixel cannot prove completion.
 """
+
+CARRY_GUIDE = """
+After a full close with possible contact, lift at least 4 cm when safe and
+confirm the object moved with the hand. Preview the next straight transfer
+with robo.move('arm',xyz,preview=True). If present, inspect p.carry['status']
+before moving. A visible_conflict flags an observed surface near the payload.
+If lift_xyz and raised_target_xyz are present, preview and execute the lift
+first, then recheck the scene and preview the raised transfer separately.
+Those points only stage the transfer. Recheck placement before descending.
+near_at_start calls for inspecting the current grasp and nearby surfaces.
+No result, insufficient_evidence or no_visible_conflict leaves clearance
+unconfirmed. Check the whole gripper, payload and intended contact visually.
+p.ok still reports kinematic feasibility and available steps.
+"""
+
+
+class CarryPreview:
+    """Keep the most recent measured close and review the current RGB-D scene."""
+
+    def __init__(self, views):
+        self.views = views
+        self.grasp = None
+        self.cache = None
+
+    @classmethod
+    def from_toolkit(cls, toolkit):
+        views = getattr(toolkit, '_carry_views', None)
+        return cls(views) if callable(views) and find_spec('scipy') is not None else None
+
+    def after_action(self, receipt, state, stop, closed):
+        if not receipt.steps:
+            return
+        self.cache = None
+        if receipt.action == 'gripper':
+            self.grasp = state if closed and not stop and receipt.holding is True else None
+        elif (receipt.holding is not True or (stop and stop.startswith('arm_'))
+              or getattr(getattr(receipt, 'diagnostic', None), 'possible_slip', False)):
+            self.grasp = None
+
+    def inspect(self, state, path, kind):
+        grasp = self.grasp
+        if (grasp is None or kind not in ('move', 'xyz', 'pose', 'delta')
+                or len(path) != 1 or len(path[0]) != 3
+                or state.eef_pos[2] - grasp.eef_pos[2] < .04):
+            return None
+        dx, dy, dz = np.subtract(path[0], state.eef_pos)
+        if np.hypot(dx, dy) < max(.04, 2*abs(dz)):
+            return None
+        if self.cache is None or self.cache[0] != state.step:
+            try:
+                anchors, current = self.views(grasp, state)
+                payload = estimate_payload((grasp, anchors), state, current)
+            except PlanRejected:
+                payload = None
+            self.cache = state.step, payload
+        payload = self.cache[1]
+        if payload is None:
+            return dict(status='insufficient_evidence')
+        result = asdict(review_transfer(payload.samples, payload.obstacles, state.eef_pos,
+                                       so3.measured(state.eef_quat), path[0]))
+        if result['lift_m'] is not None:
+            lift = np.array([0., 0., result['lift_m']])
+            result.update(lift_xyz=np.add(state.eef_pos, lift).tolist(),
+                          raised_target_xyz=np.add(path[0], lift).tolist())
+        return result
 
 
 # The worker only sends values. All validation and actuation stay on the host.
