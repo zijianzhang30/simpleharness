@@ -1,0 +1,15 @@
+{
+  "task": "L3-02",
+  "version": "1.0.0",
+  "language": "en",
+  "sources": [
+    "llm4robot-continual-20261206/materials/development-05/L3-02/SKILL.md",
+    "simpleharness/runs/eval/L3-02_nut15-sh-73000-a2/result.json",
+    "simpleharness/runs/eval/L3-02_nut15-sh-73003-a1/result.json"
+  ],
+  "applicability": "Development approach evidence and shallow engagement trials. The pilot uses original engagement and stock contact materials. Sustained removal on this configuration is unverified.",
+  "validation": {
+    "skill": "pending prospective simulation evaluation",
+    "helpers": "Verified against synthetic geometry in the R5 Cell worker program"
+  }
+}

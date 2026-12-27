@@ -12,6 +12,7 @@ from simpleharness.manipulation import Path, RouteError, choose_route
 from simpleharness.adapters.llm4robot.r5_kinematics import matrix, unit, rotation
 from .x5 import ARMS, orientation, position, transform, resample
 from .x5_motion import JointPlan
+from simpleharness.feedback.grip import check_opening
 
 
 IK_SHA256 = '3b2885e725b8df3425df8264ef3a5ea2373d8f11d210dbfaa95e06daa7eba852'
@@ -39,11 +40,11 @@ def target_rotation(value, current):
     return orientation(value)
 
 
-def joint_observation(values):
+def joint_observation(values, count=6):
     # Observation and command bounds differ. Do not clip or fabricate measurements.
     q = np.asarray(values, float)
-    if q.shape != (6,) or not np.isfinite(q).all():
-        raise ValueError('Expected six measured joint angles')
+    if q.shape != (count,) or not np.isfinite(q).all():
+        raise ValueError(f'Expected {count} measured joint angles')
     return q
 
 
@@ -86,7 +87,7 @@ class HexaMotion:
         # Retry the same directed goal from the middle of the joint range.
         if not (sol.clear and sol.reached):
             center = (c.low+c.high)*.5
-            for seed in (center, np.r_[q[0], center[1:5], q[5]]):
+            for seed in (center, np.r_[q[0], center[1:-1], q[-1]]):
                 candidate = self.ik.refine(c, goal, c.clip(seed))
                 if candidate.clear and candidate.reached:
                     sol = candidate
@@ -123,8 +124,8 @@ class HexaMotion:
         grips = dict(grips)
         if not (set(poses) | set(grips)) <= set(ARMS):
             raise ValueError('Invalid arm')
-        if any(not 0 <= float(v) <= 1 for v in grips.values()):
-            raise ValueError('Gripper commands must be in [0,1]')
+        for opening in grips.values():
+            check_opening(opening)
         if exchange and (len(poses) != 2 or grips or any(arms[a]['command']<.95 for a in ARMS)):
             raise ValueError('Exchange requires two open hands and two interchangeable targets')
         if not np.isfinite(clearance) or clearance < .075:
@@ -135,7 +136,7 @@ class HexaMotion:
         def options(arm, target):
             rejected = set()
             state = arms[arm]
-            q = joint_observation(state['q'])
+            q = joint_observation(state['q'], count=len(self.chains[arm].low))
             opening = state['command']
             empty = opening >= .95 and grips.get(arm, opening) >= .95
             grip_steps = int(np.ceil(abs(grips.get(arm,opening)-opening)/.18))
@@ -231,7 +232,7 @@ class HexaMotion:
         return None
 
     def matches(self, arms, left, right, budget, *, limit=8, linear=False):
-        if not 1 <= len(left)*len(right) <= 64 or not 1 <= limit <= 64:
+        if type(limit) is not int or not 1 <= len(left)*len(right) <= 64 or not 1 <= limit <= 64:
             raise ValueError('Use 1..64 contact pairs and results')
         found = []
         for i,j in product(range(len(left)),range(len(right))):
@@ -239,7 +240,7 @@ class HexaMotion:
                 plan = self.plan(arms, dict(left=left[i],right=right[j]), {}, budget,linear=linear)
             except ValueError:
                 continue
-            found.append(dict(left=i,right=j,**plan.summary()))
+            found.append(dict(i=i,j=j,left=i,right=j,**plan.summary()))
         return dict(count=len(found), candidates=sorted(found,key=lambda r:r['cost'])[:limit])
 
     def tilts(self, arms, targets, budget, angles, *, active=None, linear=False):

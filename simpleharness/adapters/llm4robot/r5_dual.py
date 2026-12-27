@@ -61,6 +61,8 @@ class Pair:
 
     def check(self, left=None, right=None, obstacles=None, margin=.003):
         info = Check(preview(self._geometry, self._state, left, right, obstacles, margin))
+        if left is not None and right is not None and self._state.get('sync_available') is False:
+            info.update(passed=False, reasons=['sync_unavailable'])
         if self.posture is not None:
             info['posture'] = {arm:self.posture.check(arm,*pose)
                                for arm,pose in [('left',left),('right',right)] if pose is not None}
@@ -93,10 +95,22 @@ class Pair:
 
 
 def bind_dual(robo, geometry):
-    def snapshot():
-        return Pair(geometry, robo.state())
+    class Snapshot(Pair):
+        def check(self, *args, **kwargs):
+            if 'sync_available' in self._state and robo.state()['step'] != self._state['step']:
+                raise ValueError('Refresh robo.pair() after movement')
+            return super().check(*args, **kwargs)
 
-    def dual(left=None, right=None):
+    def snapshot():
+        return Snapshot(geometry, robo.state())
+
+    def dual(left=None, right=None, *, preview=False):
+        if type(preview) is not bool:
+            raise ValueError('preview must be boolean')
+        if preview:
+            result = snapshot().check(left, right)
+            result.update(ok=result.passed, steps_used=0)
+            return result
         if left is None and right is None:
             raise ValueError('supply at least one target')
         if left is not None and right is not None:

@@ -141,7 +141,14 @@ def bind_turn(robo,geometry,log):
                 rows.append(dict(info,index=i))
         return sorted(rows,key=lambda r:(r['segments'],-r['margin_rad'],r['peak_m']))
 
-    def turn(arm,pivot,axis,deg,rise=0.,tolerance=.002,execute=False):
+    missing = ...
+    def turn(arm,pivot,axis,deg,rise=0.,tolerance=.002,execute=missing,*,preview=missing):
+        if preview is not missing:
+            if type(preview) is not bool or execute is not missing:
+                raise ValueError('Supply one boolean mode: preview or execute')
+            execute = not preview
+        elif execute is missing:
+            execute = False
         if type(execute) is not bool:
             raise ValueError('execute must be boolean')
         s = robo.state()

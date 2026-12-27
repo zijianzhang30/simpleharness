@@ -104,13 +104,23 @@ def adapter_digest(benchmark):
         'robodojo': ('robodojo/model.py', 'robodojo/robodojo_motion.py'),
         'llm4robot': ('llm4robot/policy.py', 'llm4robot/r5.py', 'llm4robot/r5_objects.py',
                       'llm4robot/r5_hand.json', 'llm4robot/r5_body.json'),
+        'robosuite': ('robosuite/environment.py', 'robosuite/policy.py', 'robosuite/proxy.py', 'robosuite/hexa.py',
+                      'robosuite/native_full.py', 'robosuite/panda_chains.py', 'robosuite/biforge_full.py',
+                      'robosuite/biforge_single.py', 'libero/policy.py'),
         'libero-pro': ('libero/policy.py', 'libero/libero_rgb.py', 'libero/rgb.py'),
     }
     files = [package/'adapters'/p for p in adapters[benchmark]]
-    if benchmark in ('robotwin','robodojo'):
+    if benchmark == 'llm4robot':
+        # Host-only prechecks and tracking can change without changing the Cell.
+        r5 = package/'adapters/llm4robot'
+        files.extend(f for f in sorted(r5.glob('r5_*.py')) if f not in files)
+        files.append(HERE/'skills.py')
+    if benchmark in ('robotwin','robodojo','robosuite'):
         files.extend(package/p for p in ('manipulation/aligned.py', 'manipulation/aligned_motion.py',
                                          'perception/aligned_vision.py', 'perception/stereo.py',
-                                         'manipulation/x5.py'))
+                                         'manipulation/x5.py', 'manipulation/x5_motion.py',
+                                         'perception/geometry.py', 'adapters/llm4robot/r5_kinematics.py',
+                                         'adapters/llm4robot/r5_regrasp.py'))
     return hashlib.sha256(b'\0'.join(path.read_bytes() for path in files)).hexdigest()
 
 

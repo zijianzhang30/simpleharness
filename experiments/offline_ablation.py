@@ -3,7 +3,7 @@ from simpleharness.core.episode import program
 from simpleharness.adapters.robotwin.ablation import without_carry_guide
 
 VARIANTS = ('full', 'no-carry', 'no-grip')
-HIDDEN = {'gap', 'opening', 'grip', 'last_event'}
+HIDDEN = {'gap', 'opening', 'grip', 'last_event', 'support_recheck'}
 LOSS = {'grip_unsettled', 'left_gap_decreased', 'left_empty_or_lost', 'right_gap_decreased', 'right_empty_or_lost'}
 
 
@@ -50,8 +50,8 @@ class PolicyView:
             api = replace_once(api, 'measured grip, last_event and ', '')
             api = replace_once(api, 'grip, last_event, ', '')
             api = replace_once(api, 'An unknown gap cannot establish contact. ', '')
-            api = replace_once(api, 'If gaps are unknown, pass verified=True on each such action only '
-                               'after visual confirmation of support.', 'Verify support visually.')
+            api = replace_once(api, 'Only for platforms without measured grippers and with movable fingers, '
+                               'use verified=True after visual confirmation. It cannot override measured grip checks.', 'Verify support visually.')
         return prompt, api
 
     def state(self):
@@ -68,7 +68,7 @@ class PolicyView:
             result = self.ctrl.dispatch(op, args)
         except ValueError as exc:
             if self.variant == 'no-grip' and str(exc).startswith(
-                    ('Grip loss on ', 'left support ', 'right support ', 'Gripper still closing.')):
+                    ('Grip loss on ', 'left support ', 'right support ', 'Gripper still closing.', 'Other gripper still closing')):
                 raise ValueError('Motion rejected') from None
             raise
         return without_grip(result) if self.variant == 'no-grip' else result

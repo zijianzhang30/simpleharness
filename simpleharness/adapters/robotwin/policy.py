@@ -32,6 +32,8 @@ class TwinSource:
     def proprio(self):
         s = self.sim.proprio()
         self.opening = {a:float(s[a]['gripper']) for a in ARMS}
+        if not all(np.isfinite(v) for v in self.opening.values()):
+            raise ValueError('Invalid measured opening')
         return ({a:s[a]['joints'] for a in ARMS},
                 {a:s[a]['grip_command'] for a in ARMS},
                 {a:max(0.,.11*self.opening[a]-.02) for a in ARMS})

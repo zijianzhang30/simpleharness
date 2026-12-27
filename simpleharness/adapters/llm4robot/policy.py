@@ -7,6 +7,7 @@ import numpy as np
 
 from simpleharness.adapters.llm4robot import r5
 from simpleharness.feedback import Feedback
+from simpleharness.feedback.grip import check_opening, check_preview
 from simpleharness.perception.inspection import CropQueue, LOOK_GUIDE
 from simpleharness.manipulation import Hand
 from simpleharness.adapters.llm4robot.r5_dual import prepare, residual
@@ -18,6 +19,7 @@ from simpleharness.adapters.llm4robot.r5_rejections import RejectionHistory, des
 from simpleharness.adapters.llm4robot.r5_sweep import preview_path
 from simpleharness.adapters.llm4robot.r5_workspace import shared_summary
 from simpleharness.core.episode import loop, plain
+from simpleharness.core.skills import digest, load_skill
 
 EXTRA = """
 robo.locate(camera,(row,col)) returns a dict. Check ['xyz'] for None before
@@ -26,6 +28,13 @@ robo.carry(center,separation=None,preview=True) keeps both offsets by default.
 robo.release(arm,preview=True) checks support on the other arm.
 Use preview=False to execute. Carry needs native sync and two measured possible contacts.
 Feedback is available after each native command. Use short strokes.
+state[arm]['gap'] is measured in metres. possible_contact alone does not confirm
+a grasp. If support_recheck is present, keep the other hand closed, inspect
+the images and obtain a new stable reading with a short safe command.
+A failed preview uses no motion. Do not execute a two-arm target when sync_available is false.
+robo.matches(left,right,limit=8)['candidates'] contains i,j indices and poses per arm.
+Use robo.preview(left,right) before executing a match. robo.turn accepts preview=True
+or preview=False as an alternative to the native execute keyword.
 """ + LOOK_GUIDE
 
 
@@ -37,6 +46,8 @@ def program():
         raise RuntimeError('Incompatible R5 worker')
     bindings = """
 def guarded(name,args,preview):
+    if type(preview) is not bool:
+        raise ValueError('Use preview=True to check or preview=False to execute')
     if preview:
         return SimpleNamespace(**request(name,*args,True))
     return act(name,*args,False)
@@ -67,7 +78,7 @@ class R5:
         self.cameras = list(backend.cameras)
         self.crops = CropQueue()
         self.goals = {}
-        self.feedback = Feedback()
+        self.feedback = Feedback(track_closure=True)
         self.rejections = RejectionHistory()
         self.geometry = json.loads((r5.R5_DIR/'r5_hand.json').read_bytes())
         self.body = json.loads((r5.R5_DIR/'r5_body.json').read_bytes())
@@ -99,7 +110,7 @@ class R5:
 
     def state(self):
         hands = self.hands()
-        state = dict(self.last,max_decisions=self.max_decisions,
+        state = dict(self.last,sync_available=self.sync,max_decisions=self.max_decisions,
                      remaining=self.max_decisions-self.last['decisions'],**self.feedback.state(hands))
         for a,h in hands.items():
             tcp = self.last['tcp'][a]
@@ -159,10 +170,12 @@ class R5:
             op,args = 'gripper',[arm,1.]
         if op not in ('move','sync','gripper'):
             raise ValueError('Unsupported R5 operation')
+        check_preview(preview)
         info = None
         if op == 'gripper':
-            if args[0] not in before or not 0 <= args[1] <= 1:
-                raise ValueError('Invalid gripper request')
+            if args[0] not in before:
+                raise ValueError('Expected left or right')
+            check_opening(args[1])
         else:
             targets,info = prepare(self.geometry,self.last,op,args,self.sync)
             if info['passed']:
@@ -177,11 +190,12 @@ class R5:
                             command_s=0.,remaining_s=max(0.,self.deadline-perf_counter()))
             if op == 'sync':
                 args = plain(targets)
-        if preview:
-            return dict(ok=True,precheck=info,requires_support=required,decisions=1)
         if op == 'gripper':
-            self.feedback.guard_opening({args[0]:args[1]},self.goals)
+            self.feedback.guard_opening({args[0]:args[1]},self.goals,before)
         self.feedback.support(before,required)
+        if preview:
+            return dict(ok=True,precheck=info,requires_support=list(required),
+                        steps_used=0,decisions=1)
         start = perf_counter()
         try:
             row = r5.dispatch(self.robot,op,args)
@@ -221,7 +235,11 @@ def run_policy(args,toolkit,backend,workspace,prompt,images,deadline):
     if not 1<=seconds<=4800:
         raise ValueError('Invalid R5 policy budget')
     turns = r5.policy_turns()
+    skill = load_skill(args.task, os.environ.get('SH_SKILL_MODE', 'none'))
     script = program()
+    if skill:
+        script = skill.worker_program(script)
+    skill_fields = {} if skill is None else dict(skill=True, task_skill=skill.receipt())
     ctrl = R5(toolkit.robo,backend,args.max_decisions,args.task=='L3-03')
     guide = r5.r5_ablation.guide('I',r5.BASE_PROMPT)+EXTRA
     guide = guide.replace('40 Cells',f'{turns} Cells').replace('60 motion',f'{args.max_decisions} motion')
@@ -235,6 +253,10 @@ def run_policy(args,toolkit,backend,workspace,prompt,images,deadline):
 
         def reply(packet,frames,end):
             guide = packet.pop('api','')
+            if guide and skill:
+                guide = skill.prompt(guide)
+                skill_fields['guide_sha256'] = digest(guide)
+                (args.output/'skill-prompt.txt').write_text(guide)
             record(dict(observation=packet))
             r5.send(dst,dict(packet=plain(packet),images=frames,model=args.model,prompt=guide))
             code = r5.receive(src,end,100000)['code'].strip()
@@ -245,9 +267,10 @@ def run_policy(args,toolkit,backend,workspace,prompt,images,deadline):
 
         row = loop(ctrl,'llm4robot',backend.instruction,reply,record,script,guide,turns,seconds,
                    caps,'r5-native',hard_deadline=deadline-15)
+    row.update(skill_fields)
     return dict(row,status='finished',runtime='simpleharness',stop_reason=row['reason'],
                 policy_turns=turns,max_decisions=args.max_decisions,policy_budget_s=seconds,
                 policy_s=perf_counter()-start,cells=row['turns'],general=True,dual_api=True,
                 coord_api=True,grip_feedback=True,fitted_overview=True,object_tracking=True,
-                ablation='I',zero_shot=True,task_guidance=False,worker_modules=r5.worker_modules(),
+                ablation='I',zero_shot=skill is None,task_guidance=skill is not None,worker_modules=r5.worker_modules(),
                 camera_source='checked_overview_and_native_wrists')

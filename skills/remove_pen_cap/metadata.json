@@ -1,0 +1,13 @@
+{
+  "task": "L2-01",
+  "version": "1.0.0",
+  "language": "en",
+  "sources": [
+    "llm4robot-continual-20261206/materials/development-05/L2-01/SKILL.md"
+  ],
+  "applicability": "Development experience. Fit the actual pen and cap geometry in the current episode.",
+  "validation": {
+    "skill": "pending prospective simulation evaluation",
+    "helpers": "Verified against synthetic geometry in the R5 Cell worker program"
+  }
+}

@@ -1,4 +1,6 @@
 """One episode of public, RGB-only dual-arm control. The native client owns scoring."""
+from dataclasses import dataclass
+
 import numpy as np
 
 from .aligned_motion import HexaMotion, joint_observation
@@ -6,6 +8,7 @@ from simpleharness.perception.aligned_vision import Vision
 from simpleharness.perception.inspection import CropQueue
 from simpleharness.manipulation import Hand, RouteError
 from simpleharness.feedback import Feedback
+from simpleharness.feedback.grip import STABLE_GAP_M, check_opening, check_preview
 from simpleharness.adapters.llm4robot.r5_kinematics import quaternion, unit
 from simpleharness.adapters.llm4robot.r5_regrasp import refine_axis
 from simpleharness.perception.stereo import table_height
@@ -27,32 +30,30 @@ def deviation(before, after):
     return float(np.linalg.norm(p-x)), angle(r,y)
 
 
+@dataclass
+class _Squeeze:
+    """One measured closure, including any waits after a short settling budget."""
+    origin: Hand
+    previous_gap: float | None = None
+    still: int = 0
+
+    def settled(self, gap):
+        stable = gap is not None and self.previous_gap is not None and abs(gap-self.previous_gap) <= STABLE_GAP_M
+        self.previous_gap = gap
+        self.still = self.still+1 if stable else 0
+        return self.still >= 2
+
+
 class _Settle:
     """Repeat the final action while joints or newly closing fingers are moving."""
     max_steps = 8
     tolerance_rad = .01
     still_rad = .001
 
-    def __init__(self, targets, closing=()):
+    def __init__(self, targets):
         self.targets = targets
         self.still = dict.fromkeys(targets, 0)
         self.previous = {}
-        self.gap_still = dict.fromkeys(closing, 0)
-        self.previous_gap = {}
-
-    def observe_gaps(self, arms):
-        # The last commanded aperture can arrive several steps before the fingers.
-        # Compare consecutive measurements, never a measurement to a command.
-        for arm in self.gap_still:
-            gap = arms[arm]['gap']
-            prev = self.previous_gap.get(arm)
-            self.previous_gap[arm] = gap
-            stable = gap is not None and prev is not None and abs(gap-prev) <= .001
-            self.gap_still[arm] = self.gap_still[arm]+1 if stable else 0
-
-    @property
-    def pending(self):
-        return {arm for arm,n in self.gap_still.items() if n < 2}
 
     def check(self, arms, errors):
         pending = False
@@ -82,14 +83,16 @@ class _Settle:
 
 class Controller:
     def __init__(self, source, benchmark, backend=None):
-        if benchmark not in ('robotwin','robodojo'):
+        if benchmark not in ('robotwin','robodojo','robosuite'):
             raise ValueError('Unknown platform')
+        if benchmark == 'robosuite' and backend is None:
+            raise ValueError('robosuite requires the Panda motion backend')
         self.source, self.benchmark = source, benchmark
-        self.crops = CropQueue() if benchmark == 'robotwin' else None
+        self.crops = CropQueue() if benchmark in ('robotwin', 'robosuite') else None
         self.vision = Vision(getattr(source,'camera_source',
-                             'simulator' if benchmark=='robotwin' else 'benchmark_config_and_urdf'))
-        self.feedback = Feedback()
-        self.unsettled = set()
+                             'benchmark_config_and_urdf' if benchmark=='robodojo' else 'simulator'))
+        self.feedback = Feedback(track_closure=benchmark in ('robotwin', 'robosuite'))
+        self.unsettled = {}
         self.suggestion = None
         self.load_motion = {}
         self.frame = None
@@ -114,7 +117,9 @@ class Controller:
             self.vision.update(self.source.step,images,cameras)
         if self.frame is None:
             self.table = dict(z=.765,method='benchmark_config')
-            if self.benchmark == 'robotwin':
+            if self.benchmark == 'robosuite':
+                self.table = dict(z=self.motion.chains['left'].rig.table_z,method='public_arena_spec')
+            elif self.benchmark == 'robotwin':
                 self.table = (table_height(images,cameras,far_y=.35) if 'head' in cameras
                               else dict(method='unknown',z=None))
                 if self.table['z'] is not None and not .70 <= self.table['z'] <= .745:
@@ -123,8 +128,9 @@ class Controller:
                 self.motion = HexaMotion(self.benchmark,self.table['z'])
         self.arms, self.hands = {}, {}
         for a in ARMS:
-            q = joint_observation(joints[a])
-            pose = self.motion.chains[a].grasp_pose(q)
+            chain = self.motion.chains[a]
+            q = joint_observation(joints[a], count=len(chain.low) if hasattr(chain,'low') else 6)
+            pose = chain.grasp_pose(q)
             p,r = pose[:3,3], pose[:3,:3]
             g = float(commands[a])
             if not 0 <= g <= 1:
@@ -139,8 +145,11 @@ class Controller:
     def append_crops(self, packet, frames):
         if self.crops is None or not self.crops.pending:
             return frames
-        from simpleharness.adapters.robotwin.observations import CAMS
-        order = [c for c in CAMS if c in frames]
+        order = list(frames)
+        if self.benchmark == 'robotwin':
+            # The RoboTwin host transmits the three named cameras in CAMS order.
+            from simpleharness.adapters.robotwin.observations import CAMS
+            order = [c for c in CAMS if c in frames]
         return {**frames, **self.crops.take(packet, order)}
 
     def capture(self):
@@ -154,8 +163,7 @@ class Controller:
         state = dict(self.arms,step=self.frame,remaining=self.remaining,table=self.table,
                      head_source=self.vision.source,**self.feedback.state(self.hands))
         for arm in self.unsettled:
-            if state['grip'][arm] == 'possible_contact':
-                state['grip'][arm] = 'grip_unsettled'
+            state['grip'][arm] = 'grip_unsettled'
         if self.suggestion:
             state['suggestion'] = self.suggestion
         if self.load_motion:
@@ -198,21 +206,35 @@ class Controller:
             self._check_spacing(plan)
         # Only a new measured squeeze gets a settling window. An already loaded
         # hand must retain its original loss threshold on every native step.
-        closing = {a for a in ARMS if self.benchmark == 'robotwin'
-                   and self.hands[a].measured and not self.hands[a].squeezing
+        closing = {a for a,h in self.hands.items() if h.measured and not h.squeezing
                    and plan.actions.commands[a][-1] <= .05}
-        settle_needed = not wait and (plan.targets or closing)
-        allowance = min(_Settle.max_steps, self.remaining-count) if settle_needed else 0
+        limit = (getattr(self.source, 'squeeze_settle_steps', _Settle.max_steps)
+                 if closing else _Settle.max_steps)
+        allowance = min(limit, self.remaining-count) if not wait and (plan.targets or closing) else 0
+        # Dojo's estimated-grip backend mutates its load tracker in support().
+        # The measured adapters use the same read-only checks for both calls.
+        if not preview or self.feedback.track_closure:
+            if self.unsettled and (plan.targets or not self.unsettled.keys().isdisjoint(required)):
+                raise ValueError('Gripper still closing. Wait at least 3 steps and check the grasp')
+            self.feedback.guard_opening({a:float(max(plan.actions.commands[a])) for a in ARMS},
+                                        {a:self.arms[a]['command'] for a in ARMS},
+                                        self.hands if self.feedback.track_closure else None,
+                                        self.unsettled)
+            self.feedback.support(self.hands,required,verified if self.benchmark == 'robodojo' else False)
         if preview:
-            return dict(plan.summary(),steps=count,settle_limit=allowance,requires_support=list(required))
-        if self.unsettled and (plan.targets or self.unsettled.intersection(required)):
-            raise ValueError('Gripper still closing. Wait at least 3 steps and check the grasp')
-        self.feedback.guard_opening({a:float(max(plan.actions.commands[a])) for a in ARMS},
-                                    {a:self.arms[a]['command'] for a in ARMS})
-        self.feedback.support(self.hands,required,verified)
-        before, ref = self.hands, relative(self.arms)
+            return dict(plan.summary(),ok=True,steps=count,steps_used=0,
+                        settle_limit=allowance,requires_support=list(required))
+
+        before, ref = self.hands.copy(), relative(self.arms)
+        self.unsettled.update({a:_Squeeze(before[a]) for a in closing})
+        for a, squeeze in list(self.unsettled.items()):
+            if plan.actions.commands[a][-1] > .05:
+                del self.unsettled[a]
+            else:
+                # A mid-closure gap is never a load reference, even across Cells.
+                before[a] = squeeze.origin
         stopped = None
-        settle = _Settle(plan.targets,closing | (self.unsettled if wait else set()))
+        settle = _Settle(plan.targets)
         settle_reason = None
         pre_settle_errors = None
         lag_steps, peak_lag, peak_radial = 0, 0., 0.
@@ -234,8 +256,15 @@ class Controller:
             if self.source.over or self.remaining <= 0:
                 return dict(ended=True,steps_used=i+1,settle_steps=extra,settle_reason='terminal')
             self.refresh()
-            if wait or i+1 >= count:
-                settle.observe_gaps(self.arms)
+            for a, squeeze in list(self.unsettled.items()):
+                if a in closing and i+1 < count:
+                    continue
+                hand = self.hands[a]
+                if squeeze.settled(hand.gap_m):
+                    # Protect a settled grasp immediately while its partner finishes.
+                    self.feedback.update(self.frame, {a:hand}, {a:squeeze.origin})
+                    before[a] = hand
+                    del self.unsettled[a]
             joint_errors = {a:float(np.max(abs(self.arms[a]['q']-plan.actions.joints[a][index])))
                             for a in ARMS}
             lag = max(joint_errors.values())
@@ -262,11 +291,11 @@ class Controller:
             if i+1 < count or not allowance:
                 continue
             settle_reason = settle.check(self.arms,joint_errors)
-            if settle_reason and not settle.pending:
+            if settle_reason and not self.unsettled:
                 break
             if extra == allowance:
                 settle_reason = 'limit'
-                if settle.pending:
+                if self.unsettled:
                     stopped = 'grip_unsettled'
                 break
             if not extra:
@@ -280,12 +309,9 @@ class Controller:
             self.load_motion = self.vision.check_loads(self.arms)
             if any(v['status']=='inconsistent' for v in self.load_motion.values()):
                 stopped = stopped or 'visual_motion_mismatch'
-        if wait:
-            self.unsettled = settle.pending
-        else:
-            self.unsettled.update(settle.pending)
-        self.unsettled = {a for a in self.unsettled if self.hands[a].squeezing}
-        self.feedback.update(self.frame,self.hands,before,stopped)
+        self.unsettled = {a:s for a,s in self.unsettled.items() if self.hands[a].squeezing}
+        observed = {a:h for a,h in self.hands.items() if a not in self.unsettled}
+        self.feedback.update(self.frame,observed,before,stopped)
         state = self.state()
         return dict(ok=not stopped,error_m=errors,error_deg=angles,steps_used=self.frame-start,
                     settle_steps=extra,settle_reason=settle_reason,pre_settle_error_m=pre_settle_errors,
@@ -298,6 +324,8 @@ class Controller:
 
     def dispatch(self, op, args):
         self.refresh()
+        if op in ('act', 'route', 'turn', 'carry', 'release'):
+            check_preview(args[3] if op == 'act' else args[-1])
         if op in ('locate','track','watch','region','image','camera','landmark','fit_head'):
             self.capture()
         vision = self.vision
@@ -361,6 +389,8 @@ class Controller:
             return self.execute(plan,preview,required=ARMS,verified=verified,rigid=separation is None)
         if op == 'release':
             arm,verified,preview = args
+            if arm not in ARMS:
+                raise ValueError('Expected left or right')
             anchor, = [a for a in ARMS if a != arm]
             plan = self.motion.plan(self.arms,{}, {arm:1.},self.remaining)
             return self.execute(plan,preview,required=[anchor],verified=verified)
@@ -372,6 +402,8 @@ class Controller:
             poses,grips,linear,preview,wait = args
             if type(wait) is not int or not 0 <= wait <= 60 or (wait and (poses or grips)):
                 raise ValueError('Use a separate wait of 1..60 steps')
+            for opening in dict(grips or {}).values():
+                check_opening(opening)
             plan = self._plan(poses or {},grips or {},linear,preview)
             return self.execute(plan,preview,wait=wait)
         raise ValueError('Unsupported operation')

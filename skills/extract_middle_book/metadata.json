@@ -1,0 +1,13 @@
+{
+  "task": "L2-02",
+  "version": "1.0.0",
+  "language": "en",
+  "sources": [
+    "llm4robot-continual-20261206/materials/development-05/L2-02/SKILL.md"
+  ],
+  "applicability": "Development experience. The pull side and accessible ledge depend on the live stack.",
+  "validation": {
+    "skill": "pending prospective simulation evaluation",
+    "helpers": "Verified against synthetic geometry in the R5 Cell worker program"
+  }
+}

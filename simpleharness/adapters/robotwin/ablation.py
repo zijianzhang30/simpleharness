@@ -30,7 +30,7 @@ def basic_api(script, guide):
     # Preserve the normal sync/dual, motion previews and all measured-feedback guards.
     for clause in ('robo.pair() snapshots measured poses with .relative(), .arc(center,axis,deg,shift=(0,0,0)), '
                    '.coupled(arm,(xyz,wxyz)) and .check(left,right). The last two transforms return or check poses in left,right order. ',
-                   'robo.matches(left_list,right_list,limit=8) ranks up to 64 pairs by path cost. '):
+                   'robo.matches(left_list,right_list,limit=8) ranks up to 64 pairs by path cost. Each entry in candidates includes indices i,j and poses by arm. '):
         if guide.count(clause) != 1:
             raise ValueError('Review coordination guide')
         guide = guide.replace(clause,'')

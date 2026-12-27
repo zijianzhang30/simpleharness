@@ -1,0 +1,14 @@
+{
+  "task": "L1-04",
+  "version": "1.0.0",
+  "language": "en",
+  "sources": [
+    "simpleharness/runs/eval/L1-04_bim20-03/cells.jsonl",
+    "simpleharness/runs/eval/L1-04_bim20-03/result.json"
+  ],
+  "applicability": "Original release seed 0. The first pilot also uses seed 0, so this task is a seen-layout check.",
+  "validation": {
+    "skill": "pending prospective simulation evaluation",
+    "helpers": "Verified against synthetic geometry in the R5 Cell worker program"
+  }
+}

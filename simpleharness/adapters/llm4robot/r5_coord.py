@@ -139,6 +139,11 @@ def regions(groups, previous=None):
 
 def bind_coord(robo, geometry):
     def match(left, right, *args, **kw):
-        return matches(Pair(geometry,robo.state()),left,right,*args,**kw)
+        result = matches(Pair(geometry,robo.state()),left,right,*args,**kw)
+        # Preserve the native scored options and expose the common indexed view.
+        result['candidates'] = [dict(i=o.i, j=o.j, left=o.i, right=o.j,
+                                     poses=dict(left=o.left, right=o.right))
+                                for o in result.options]
+        return result
     robo.matches = match
     robo.regions = regions

@@ -1,0 +1,14 @@
+{
+  "task": "L3-03",
+  "version": "1.0.0",
+  "language": "en",
+  "sources": [
+    "llm4robot-continual-20261206/materials/development-05/L3-03/SKILL.md",
+    "simpleharness/runs/eval/L3-03_match120-02/result.json"
+  ],
+  "applicability": "Development experience includes fanning failures. Preserve the instructed stack throughout the transfer.",
+  "validation": {
+    "skill": "pending prospective simulation evaluation",
+    "helpers": "Verified against synthetic geometry in the R5 Cell worker program"
+  }
+}
