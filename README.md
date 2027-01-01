@@ -4,7 +4,7 @@
 
 从 [执行循环](simpleharness/core/episode.py) 开始读代码。双臂接口、夹持反馈和原生能力差异见 [三个基准的双臂适配](docs/dual-platforms.md)。[目录与兼容说明](docs/shared-harness.md#源码目录) 标出了旧文件的新位置。[实验入口](experiments/) 包含评测配置、离线消融与结果核查。
 
-LLM4Robot-Bench · [运行说明](docs/llm4robot.md) · [L3-02 拧螺母统一设置和计分](docs/llm4robot-nut.md)
+LLM4Robot-Bench · [运行说明](docs/llm4robot.md) · [L3-02 拧螺母统一设置和计分](docs/llm4robot-nut.md) · [Skill 进化和五份 Astra Skill](docs/llm4robot-evolution.md)
 
 RoboTwin 2.0 · [六项双臂任务结果与 50 题无 Skill 评测](docs/robotwin.md) · [通用操作反馈与自标定](docs/manipulation.md)
 

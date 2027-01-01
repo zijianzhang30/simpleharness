@@ -22,6 +22,7 @@ MODE_SECTIONS = {
     'helpers_only': (),
 }
 MODES = tuple(MODE_SECTIONS)
+VARIANTS = ('static', 'astra')
 NO_SKILL = 'No saved task skills. Use only capabilities reported by the current platform.'
 
 
@@ -109,3 +110,17 @@ def load_skill(task, mode, root=ROOT / 'skills'):
     by_heading = dict(zip(SECTIONS, sections))
     selected = tuple(by_heading[name] for name in MODE_SECTIONS[mode])
     return TaskSkill(task, mode, metadata, selected, markdown, helpers, tuple(functions))
+
+
+def load_variant(task, mode, variant='static'):
+    """Keep the original A–H modes separate from the full pooled bundle."""
+    if variant == 'static':
+        return load_skill(task, mode)
+    if variant != 'astra' or mode != 'executable':
+        raise ValueError('The Astra bundle requires SH_SKILL_MODE=executable')
+    skill = load_skill(task, mode, root=ROOT / 'skills' / 'astra')
+    receipt = skill.receipt()
+    for field in ('markdown_sha256', 'helpers_sha256'):
+        if not receipt[field] or receipt[field] != skill.metadata[field]:
+            raise ValueError(f'Frozen {task} Skill differs from its manifest ({field})')
+    return skill

@@ -15,7 +15,7 @@ import sys
 from experiments.dojo_batch import planner_route
 from simpleharness.core.codex_stream import CodexPlanner
 from simpleharness.core.episode import adapter_digest, core_digest
-from simpleharness.core.skills import MODES, digest, load_skill
+from simpleharness.core.skills import MODES, VARIANTS, digest, load_variant
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,9 @@ def configuration_env(settings):
                 os.environ[key] = value
 
 
-def fixed_configs(trial_config, mode):
+def fixed_configs(trial_config, mode, variant='static'):
+    if variant not in VARIANTS or (variant == 'astra' and mode != 'executable'):
+        raise ValueError('Astra trials use group E (full Skill)')
     # Resolve the environment-dependent legacy flags once, before creating worker threads.
     configs = {}
     for task in TASKS:
@@ -68,6 +70,8 @@ def fixed_configs(trial_config, mode):
                 flags += f' {key}={value}'
             elif fields.get(key) != value:
                 raise ValueError(f'Unexpected {key} for {task}')
+        if variant != 'static':
+            flags += f' SH_SKILL_VARIANT={variant}'
         configs[task] = (seed, f'{flags} SH_SKILL_MODE={mode}')
 
     def config(task, seed=None):
@@ -126,7 +130,7 @@ class FastPlanner(CodexPlanner):
             with_stream.close()
 
 
-def configure_batch(output, mode, port=7803):
+def configure_batch(output, mode, port=7803, variant='static'):
     hosts = read_json(ROOT / 'runs' / 'robotwin30-20261220' / 'hosts.local.json')
     host = read_json(CLIENT / 'host.local.json')
     match = next(row for row in hosts if (row['host'], row['port']) == (host['host'], port))
@@ -145,7 +149,7 @@ def configure_batch(output, mode, port=7803):
     batch.base = (output / 'remote').read_text().strip()
     if not batch.base.startswith('/vepfs-C区/zijian/simpleharness-biforge-'):
         raise ValueError('Unexpected simulator checkout')
-    batch.trial_config = fixed_configs(batch.trial_config, mode)
+    batch.trial_config = fixed_configs(batch.trial_config, mode, variant)
     return batch
 
 
@@ -190,9 +194,11 @@ def run_trial(batch, task, group, tag, gpu, *, fast=False):
     settings = read_json(directory / 'settings.json')
     flags = dict(item.split('=', 1) for item in settings['flags'].split())
     if (settings['seed'] != seed or any(flags.get(k) != v for k,v in profile.items())
-            or flags.get('SH_SKILL_MODE') != GROUPS[group]):
+            or flags.get('SH_SKILL_MODE') != GROUPS[group]
+            or flags.get('SH_SKILL_VARIANT', 'static') != metadata.get('variant', 'static')):
         raise ValueError('Unverified settings in ' + directory.name)
-    receipt = dict(task=task, group=group, seed=seed, suite=profile['R5_SUITE'], success=result['success'],
+    receipt = dict(task=task, group=group, variant=metadata.get('variant', 'static'),
+                   seed=seed, suite=profile['R5_SUITE'], success=result['success'],
                    turns=generation['turns'], steps=generation['step'],
                    termination=result['termination_reason'], skill=metadata['skill'])
     if task == 'L3-02':
@@ -216,16 +222,19 @@ def main():
     parser.add_argument('tasks', nargs='+', choices=TASKS)
     parser.add_argument('--gpus', nargs='+', type=int, required=True)
     parser.add_argument('--fast', action='store_true')
+    parser.add_argument('--variant', choices=VARIANTS, default='static')
     parser.add_argument('--port', type=int, choices=(7803, 17459), default=7803)
     args = parser.parse_args()
+    if args.variant == 'astra' and args.group != 'E':
+        parser.error('--variant astra requires group E (full Skill)')
     if (len(set(args.tasks)) != len(args.tasks) or len(args.gpus) > len(args.tasks)
             or len(set(args.gpus)) != len(args.gpus) or any(not 0 <= gpu < 8 for gpu in args.gpus)):
         parser.error('Pass distinct GPU indices from 0 to 7')
     folder = args.output.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     mode = GROUPS[args.group]
-    skills = {task: load_skill(task, mode) for task in args.tasks}
-    batch = configure_batch(folder, mode, args.port)
+    skills = {task: load_variant(task, mode, args.variant) for task in args.tasks}
+    batch = configure_batch(folder, mode, args.port, args.variant)
     cmd = f'cd {shlex.quote(batch.base)} && sha256sum --quiet -c source.sha256 && cat source.sha256'
     if subprocess.check_output(batch.ssh + [cmd], timeout=60) != (folder / 'source.sha256').read_bytes():
         raise ValueError('Remote file manifest differs from the local run snapshot')
@@ -236,7 +245,7 @@ def main():
         skill = skills[task]
         if ('\n## Task Skill\n' in prompt) != (skill is not None):
             raise ValueError(f'Unexpected skill injection for {task}')
-        metadata = dict(task=task, group=args.group, skill=skill is not None, mode=mode,
+        metadata = dict(task=task, group=args.group, variant=args.variant, skill=skill is not None, mode=mode,
                         fast=args.fast, simulator_port=args.port,
                         planner_prompt_sha256=digest(prompt))
         if skill:

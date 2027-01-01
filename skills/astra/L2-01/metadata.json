@@ -1,0 +1,18 @@
+{
+  "task": "L2-01",
+  "version": "astra-pool7-1",
+  "strategy": "pooled",
+  "parent": {
+    "name": "static E",
+    "markdown_sha256": "c2f42697afad93660ffc1d2c3cdb206f11aa0065b85278bbf7bd62edd39c005a",
+    "helpers_sha256": "6cfd647e43a23a4f2ef28970f363f240d5beda9ea9f33be6314c3ba35a38da0f"
+  },
+  "writer": "gpt-6.3-astra",
+  "source_counts": {
+    "success": 11,
+    "failure": 1
+  },
+  "evidence_audit_sha256": "bbe264d876276a05006e2d34e3c6ce1bf1de9a19cb5ab69eed850b407a108ff7",
+  "markdown_sha256": "ba8c8ca43e4a2343c72593794682979a8341a42b539d5cfe06a0b7286794b070",
+  "helpers_sha256": "6cfd647e43a23a4f2ef28970f363f240d5beda9ea9f33be6314c3ba35a38da0f"
+}

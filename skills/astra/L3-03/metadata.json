@@ -1,0 +1,17 @@
+{
+  "task": "L3-03",
+  "version": "book-pool-c3fbf3b7f40a",
+  "strategy": "pooled",
+  "parent": {
+    "name": "S V2",
+    "key": "755e983c1980ff059e5ee063c5666a0ad2f9a9492496ad94a29bcf4ab77162d1"
+  },
+  "writer": "gpt-6.3-astra",
+  "source_counts": {
+    "success": 13,
+    "failure": 98
+  },
+  "evidence_audit_sha256": "f316b525c7d90bf37e77c7d5b292e9b69a76bf1bbabf489cc862392d668da07f",
+  "markdown_sha256": "5f2095dc7825b8bb3b500f4b648c9f1dce8dceaaa32e49d232e4c10ab4674e7e",
+  "helpers_sha256": "cd7ae00310dc6fb7556fd3b8b73d27d79ec3a0bf25c357f7c7bda7de5868570b"
+}

@@ -19,7 +19,7 @@ from simpleharness.adapters.llm4robot.r5_rejections import RejectionHistory, des
 from simpleharness.adapters.llm4robot.r5_sweep import preview_path
 from simpleharness.adapters.llm4robot.r5_workspace import shared_summary
 from simpleharness.core.episode import loop, plain
-from simpleharness.core.skills import digest, load_skill
+from simpleharness.core.skills import digest, load_variant
 
 EXTRA = """
 robo.locate(camera,(row,col)) returns a dict. Check ['xyz'] for None before
@@ -235,7 +235,8 @@ def run_policy(args,toolkit,backend,workspace,prompt,images,deadline):
     if not 1<=seconds<=4800:
         raise ValueError('Invalid R5 policy budget')
     turns = r5.policy_turns()
-    skill = load_skill(args.task, os.environ.get('SH_SKILL_MODE', 'none'))
+    skill = load_variant(args.task, os.environ.get('SH_SKILL_MODE', 'none'),
+                         os.environ.get('SH_SKILL_VARIANT', 'static'))
     script = program()
     if skill:
         script = skill.worker_program(script)
